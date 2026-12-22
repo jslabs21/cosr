@@ -3,6 +3,7 @@ import { ApiError, type AppEnv, type Ctx } from '../env.ts'
 import { limitTry, requireRole } from '../lib/auth.ts'
 import { encryptAccount } from '../lib/crypto.ts'
 import { all, getSettings, notiStaff, one, runChecked, waiter } from '../lib/db.ts'
+import { holdCancel } from '../lib/bankdevice.ts'
 import { cancelOrder, createBooking, createPass, describe, expireOrders, findOrder, ORDER_SQL, refundable, type OrderRow } from '../lib/orders.ts'
 import { now, today } from '../lib/time.ts'
 import { date, idParam, int, readBody, text, type Body } from '../lib/validate.ts'
@@ -84,8 +85,10 @@ customer.post('/orders/:id/claim', async (c) => {
   const o = await ownOrder(c)
   await limitTry(c, `claim:${o.user_id}`)
   const at = now(), db = c.env.DB
+  // 공기계가 끊겨 자동취소를 멈춘 동안은 기한이 지났어도 받는다
+  const held = await holdCancel(db, at)
   await runChecked(c, [
-    db.prepare(`UPDATE orders SET status = 'CLAIMED', claimed_at = ?1 WHERE order_id = ?2 AND status = 'PENDING' AND due_at > ?1`).bind(at, o.order_id),
+    db.prepare(`UPDATE orders SET status = 'CLAIMED', claimed_at = ?1 WHERE order_id = ?2 AND status = 'PENDING' AND (due_at > ?1 OR ?3)`).bind(at, o.order_id, held ? 1 : 0),
     notiStaff(db, 'DEPOSIT_CLAIMED', '입금 확인 요청', `${c.get('user').name} 님이 ${o.amount.toLocaleString('ko-KR')}원 입금을 알렸습니다. (${describe(o)})`),
   ], '입금기한이 지났거나 이미 처리된 신청입니다.')
   return c.json({ ok: true })

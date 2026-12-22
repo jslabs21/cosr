@@ -15,9 +15,9 @@ const customerMenu = computed(() => [
   ...(auth.user ? [{ to: '/my/bookings', name: '내 예약' }, { to: '/my/passes', name: '내 이용권' }, { to: '/notices', name: '공지' }] : []),
 ])
 const adminMenu = computed(() => [
-  { group: '예약', items: [['/admin', '대시보드'], ['/admin/deposits', '입금 확인'], ['/admin/refunds', '환불 처리'], ['/admin/orders', '예약 목록'], ['/admin/calendar', '예약 달력'], ['/admin/passes', '월 이용권']] },
+  { group: '예약', items: [['/admin', '대시보드'], ['/admin/deposits', '입금 확인'], ['/admin/bank-deposits', '입금내역(공기계)'], ['/admin/refunds', '환불 처리'], ['/admin/orders', '예약 목록'], ['/admin/calendar', '예약 달력'], ['/admin/passes', '월 이용권']] },
   { group: '운영', items: [['/admin/spaces', '공간 관리'], ['/admin/closures', '휴무·점검'], ['/admin/users', '고객 관리'], ['/admin/notices', '공지 관리'], ['/admin/popups', '팝업 관리']] },
-  ...(auth.isAdmin ? [{ group: '최종관리자', items: [['/admin/promotions', '할인 관리'], ['/admin/settings', '요금·운영 설정'], ['/admin/staff', '직원 계정'], ['/admin/audit', '작업 이력']] }] : []),
+  ...(auth.isAdmin ? [{ group: '최종관리자', items: [['/admin/promotions', '할인 관리'], ['/admin/settings', '요금·운영 설정'], ['/admin/bank-devices', '공기계 관리'], ['/admin/staff', '직원 계정'], ['/admin/audit', '작업 이력']] }] : []),
 ])
 // 알림 문구를 popover로 띄워야 열려 있는 창(dialog) 위에 보인다
 const toastEl = ref<HTMLElement>()

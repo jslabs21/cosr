@@ -2,9 +2,11 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import { ApiError, type AppEnv, type Env } from './env.ts'
+import { matchPending } from './lib/deposits.ts'
 import { scheduled } from './lib/orders.ts'
 import { admin } from './routes/admin.ts'
 import { auth } from './routes/auth.ts'
+import { bankpush } from './routes/bankpush.ts'
 import { customer } from './routes/customer.ts'
 import { files, pub } from './routes/public.ts'
 
@@ -27,6 +29,7 @@ app.route('/api', pub)
 app.route('/api/admin', admin)
 app.route('/api/my', customer)
 app.route('/files', files)
+app.route('/dpush', bankpush) // 공기계 앱 전용. 쿠키를 쓰지 않아 x-client 검사가 필요 없다
 
 app.notFound((c) => c.json({ message: '없는 주소입니다.' }, 404))
 app.onError((e, c) => {
@@ -37,5 +40,10 @@ app.onError((e, c) => {
 
 export default {
   fetch: app.fetch,
-  scheduled: (_event, env, ctx) => scheduled(env, (p) => ctx.waitUntil(p)),
+  scheduled: async (_event, env, ctx) => {
+    const wait = (p: Promise<unknown>) => ctx.waitUntil(p)
+    // 받아 둔 입금을 먼저 맞춘 뒤 자동취소. 맞추기에 실패해도 자동취소와 알림은 실행한다
+    await matchPending(env, wait).catch((e) => console.error('입금 맞추기 오류', e))
+    await scheduled(env, wait)
+  },
 } satisfies ExportedHandler<Env>

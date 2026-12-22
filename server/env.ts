@@ -16,6 +16,8 @@ export interface Env {
   DB: D1Database
   FILES: R2Bucket
   LOGIN_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> }
+  /** 공기계 전용 요청 제한 */
+  BANK_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> }
   ACCOUNT_KEY?: string
   FCM_SERVICE_ACCOUNT?: string
 }

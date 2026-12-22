@@ -105,12 +105,13 @@ CREATE TABLE orders (
                   ('PENDING','CLAIMED','PAID','EXPIRED','CANCELLED','REFUND_WAIT','REFUNDED')),
   due_at          TEXT NOT NULL,
   claimed_at      TEXT,
-  confirmed_by    INTEGER REFERENCES users(user_id),
+  confirm_method  TEXT NOT NULL DEFAULT 'STAFF' CHECK (confirm_method IN ('STAFF','AUTO')), -- 직원 확인 / 공기계 자동 확정
+  confirmed_by    INTEGER REFERENCES users(user_id),       -- AUTO면 빈 값
   confirmed_at    TEXT,
   created_at      TEXT NOT NULL DEFAULT (datetime('now','+9 hours')),
   CHECK (amount = list_amount - discount_amount),
   CHECK (status <> 'CLAIMED' OR claimed_at IS NOT NULL),
-  CHECK (status <> 'PAID' OR (confirmed_by IS NOT NULL AND confirmed_at IS NOT NULL))
+  CHECK (status <> 'PAID' OR (confirmed_at IS NOT NULL AND (confirmed_by IS NOT NULL OR confirm_method = 'AUTO')))
 );
 CREATE INDEX ix_orders_status_due ON orders(status, due_at);
 CREATE INDEX ix_orders_user ON orders(user_id);
@@ -267,7 +268,65 @@ CREATE TABLE settings (
   updated_at     TEXT NOT NULL DEFAULT (datetime('now','+9 hours'))
 );
 
--- 20. 작업 이력
+-- 20. 공기계 (은행 알림을 서버로 보내는 폰)
+CREATE TABLE bank_devices (
+  device_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  name            TEXT NOT NULL,
+  token_hash      TEXT NOT NULL UNIQUE,                -- 토큰 원문은 저장하지 않음(sha256)
+  token_tail      TEXT NOT NULL,                       -- 끝 4자리(화면 구분용)
+  device_fp       TEXT,                                -- 처음 연결한 폰의 고유값. 이후 다른 값이면 거절
+  status          TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','REVOKED')),
+  last_beat_at    TEXT,
+  last_event_at   TEXT,
+  battery         INTEGER CHECK (battery BETWEEN 0 AND 100),
+  charging_yn     TEXT CHECK (charging_yn IN ('Y','N')),
+  listener_yn     TEXT CHECK (listener_yn IN ('Y','N')), -- 알림 받기가 실제로 연결돼 있는지
+  selftest_ok_at  TEXT,
+  queue_cnt       INTEGER,
+  bank_noti_cnt   INTEGER,                             -- 알림창에 남은 은행 알림 수
+  app_ver         TEXT,
+  alerted_at      TEXT,                                -- 끊김 알림을 보낸 시각(중복 발송 방지)
+  battery_alerted_at TEXT,                             -- 배터리 부족 알림을 보낸 시각
+  resumed_at      TEXT,                                -- 끊겼다가 다시 연결된 시각(직후 자동취소를 미루는 계산용)
+  created_by      INTEGER NOT NULL REFERENCES users(user_id),
+  created_at      TEXT NOT NULL DEFAULT (datetime('now','+9 hours')),
+  revoked_by      INTEGER REFERENCES users(user_id),
+  revoked_at      TEXT,
+  CHECK (status <> 'REVOKED' OR revoked_at IS NOT NULL)
+);
+
+-- 21. 입금 알림
+--  match_status: NEW 처리 전 / AUTO 자동 확정 / MANUAL 직원 연결 / SUGGEST 추천(금액만 일치) / UNMATCHED 미매칭 / IGNORED 무시
+CREATE TABLE bank_deposits (
+  deposit_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id       INTEGER NOT NULL REFERENCES bank_devices(device_id),
+  dedup_key       TEXT NOT NULL UNIQUE,                -- 앱이 보낸 중복 방지 키(해시값. 원문을 그대로 넣지 않음)
+  package_name    TEXT NOT NULL,
+  raw_text        TEXT,                                -- 알림 원문. 잔액·이름 포함이라 관리자·직원만 조회. 90일 뒤 비움(제안)
+  posted_at       TEXT NOT NULL,                       -- 폰에서 알림이 뜬 시각
+  direction       TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (direction IN ('IN','OUT','UNKNOWN')),
+  amount          INTEGER CHECK (amount > 0),
+  depositor_name  TEXT,
+  trx_at          TEXT,
+  match_status    TEXT NOT NULL DEFAULT 'NEW' CHECK (match_status IN ('NEW','AUTO','MANUAL','SUGGEST','UNMATCHED','IGNORED')),
+  order_id        INTEGER REFERENCES orders(order_id), -- 연결된 주문
+  suggest_order_id INTEGER REFERENCES orders(order_id), -- 금액만 맞는 후보(자동 확정 안 함)
+  note            TEXT,
+  handled_by      INTEGER REFERENCES users(user_id),
+  handled_at      TEXT,
+  created_at      TEXT NOT NULL DEFAULT (datetime('now','+9 hours')),
+  -- 연결된 주문은 AUTO/MANUAL일 때만 있음 (다른 상태가 주문을 차지하면 아래 UNIQUE 때문에 정상 입금을 연결할 수 없음)
+  CHECK ((match_status IN ('AUTO','MANUAL')) = (order_id IS NOT NULL)),
+  CHECK (match_status <> 'SUGGEST' OR suggest_order_id IS NOT NULL),
+  -- 자동 확정·추천은 금액을 읽은 입금 알림만
+  CHECK (match_status NOT IN ('AUTO','SUGGEST') OR (direction = 'IN' AND amount IS NOT NULL)),
+  CHECK (match_status <> 'MANUAL' OR (handled_by IS NOT NULL AND handled_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX ux_bank_deposits_order ON bank_deposits(order_id) WHERE order_id IS NOT NULL; -- 주문 하나에 입금 하나
+CREATE INDEX ix_bank_deposits_match ON bank_deposits(match_status, created_at);
+CREATE INDEX ix_bank_deposits_raw ON bank_deposits(created_at) WHERE raw_text IS NOT NULL; -- 90일 지난 원문 삭제용
+
+-- 22. 작업 이력
 CREATE TABLE audit_logs (
   log_id        INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id       INTEGER REFERENCES users(user_id),
@@ -292,4 +351,7 @@ INSERT INTO settings (setting_key, setting_value, description) VALUES
   ('START_REMIND_MIN',   '60',    '이용 시작 전 알림(분, 제안값)'),
   ('BANK_NAME',          '',      '입금 은행'),
   ('BANK_ACCOUNT',       '',      '입금 계좌번호'),
-  ('BANK_HOLDER',        '',      '예금주');
+  ('BANK_HOLDER',        '',      '예금주'),
+  ('BANK_PUSH_MODE',     'OFF',   '공기계 입금 알림: OFF 끔 / CAPTURE 수집만 / SHADOW 맞추기만 / LIVE 자동 확정'),
+  ('BANK_PUSH_ALERT_MIN','30',    '공기계 끊김 판단(분, 제안값)'),
+  ('BANK_PUSH_HOLD_CANCEL','Y',   '공기계가 끊긴 동안 입금기한 자동취소 멈춤(Y/N, 제안값)');

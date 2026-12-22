@@ -3,27 +3,19 @@ import { ApiError, type AppEnv, type Ctx } from '../env.ts'
 import { requireRole } from '../lib/auth.ts'
 import { decryptAccount, encryptAccount, hashPassword, tempPassword } from '../lib/crypto.ts'
 import { all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
-import { cancelOrder, describe, expireOrders, findOrder, ORDER_SQL, refundable, type OrderRow } from '../lib/orders.ts'
+import { attachSuggested } from '../lib/deposits.ts'
+import { like, paged } from '../lib/list.ts'
+import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, ORDER_SQL, refundable, refundStmts, type OrderRow } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
 import { date, dateTime, email, idParam, int, optText, phone, readBody, text, yn, type Body } from '../lib/validate.ts'
+import { bankAdmin } from './bankadmin.ts'
 
 /** 직원·최종관리자 API. 최종관리자 전용은 라우트마다 owner를 붙인다 */
 export const admin = new Hono<AppEnv>()
 admin.use('*', requireRole('STAFF', 'ADMIN'))
 const owner = requireRole('ADMIN')
+admin.route('/', bankAdmin)
 const uid = (c: Ctx) => c.get('user').user_id
-const PAGE = 30
-
-/** 목록 + 전체 건수. 정렬은 sql 안에 포함 */
-async function paged(c: Ctx, sql: string, ...args: (string | number | null)[]) {
-  const page = Math.min(100_000, Math.max(1, Math.trunc(Number(c.req.query('page'))) || 1))
-  const [list, cnt] = await Promise.all([
-    all(c.env.DB, `${sql} LIMIT ${PAGE} OFFSET ${(page - 1) * PAGE}`, ...args),
-    one<{ n: number }>(c.env.DB, `SELECT count(*) n FROM (${sql})`, ...args),
-  ])
-  return c.json({ list, total: cnt!.n, page, size: PAGE })
-}
-const like = (c: Ctx) => `%${(c.req.query('q') ?? '').trim().replace(/[\\%_]/g, '\\$&')}%`
 
 // ── 대시보드 ─────────────────────────────────────────
 admin.get('/dashboard', async (c) => {
@@ -35,6 +27,7 @@ admin.get('/dashboard', async (c) => {
       (SELECT count(*) FROM orders WHERE status = 'CLAIMED') AS claimed,
       (SELECT count(*) FROM orders WHERE status = 'PENDING') AS pending,
       (SELECT count(*) FROM refunds WHERE status = 'WAIT') AS refund_wait,
+      (SELECT count(*) FROM bank_deposits WHERE match_status IN ('SUGGEST','UNMATCHED')) AS deposit_open,
       (SELECT count(*) FROM passes WHERE status = 'ACTIVE' AND start_date <= ?3 AND end_date >= ?3) AS active_passes,
       (SELECT COALESCE(sum(amount), 0) FROM orders WHERE confirmed_at LIKE ?4) AS sales,
       (SELECT COALESCE(sum(r.amount), 0) FROM refunds r JOIN orders o ON o.order_id = r.order_id
@@ -78,17 +71,7 @@ admin.get('/orders/:id', async (c) => {
 admin.post('/orders/:id/confirm', async (c) => {
   const o = await theOrder(c)
   const db = c.env.DB
-  const [table, to] = o.order_type === 'BOOKING' ? ['bookings', 'CONFIRMED'] : ['passes', 'ACTIVE']
-  // 고객이 환불 없이 취소한 건은 입금 사실만 기록하고 취소 상태는 그대로 둔다
-  const cancelled = o.res_status === 'CANCELLED'
-  await runChecked(c, [
-    // 조회한 뒤 고객이 취소했으면 0건이 되도록 예약 상태도 함께 확인
-    db.prepare(`UPDATE orders SET status = 'PAID', confirmed_by = ?, confirmed_at = ? WHERE order_id = ? AND status IN ('PENDING','CLAIMED')
-      AND EXISTS (SELECT 1 FROM ${table} r WHERE r.order_id = orders.order_id AND r.status = ?)`).bind(uid(c), now(), o.order_id, o.res_status),
-    ...(cancelled ? [] : [db.prepare(`UPDATE ${table} SET status = '${to}' WHERE order_id = ? AND status = 'HOLD' AND changes() > 0`).bind(o.order_id)]),
-    audit(db, uid(c), '입금확인', 'orders', o.order_id, `${o.status} → PAID, ${o.amount}원${cancelled ? ', 취소된 예약' : ''}`),
-    ...(cancelled ? [] : [notiUser(db, o.user_id, 'CONFIRMED', '입금이 확인되었습니다', `${describe(o)} 이용이 확정되었습니다.`)]),
-  ])
+  await runChecked(c, [...confirmStmts(db, o, uid(c)), ...(await attachSuggested(db, o, uid(c)))])
   return c.json({ ok: true })
 })
 
@@ -118,13 +101,7 @@ admin.post('/orders/:id/refund', async (c) => {
   const o = await theOrder(c)
   const amount = int(await readBody(c), 'refund_amount', '환불 금액', 1, o.amount)
   if (o.res_status !== 'CANCELLED' || !['EXPIRED', 'CANCELLED', 'PAID'].includes(o.status)) throw new ApiError(409, '취소된 신청만 환불을 등록할 수 있습니다.')
-  const db = c.env.DB
-  await runChecked(c, [
-    db.prepare(`UPDATE orders SET status = 'REFUND_WAIT' WHERE order_id = ? AND status = ?`).bind(o.order_id, o.status),
-    db.prepare('INSERT INTO refunds (order_id, amount, created_at) SELECT ?, ?, ? WHERE changes() > 0').bind(o.order_id, amount, now()),
-    audit(db, uid(c), '환불등록', 'orders', o.order_id, `${o.status} → REFUND_WAIT, ${amount}원`),
-    notiUser(db, o.user_id, 'CANCELLED', '환불계좌를 입력해 주세요', `${describe(o)} 환불을 위해 계좌를 입력해 주세요.`),
-  ])
+  await runChecked(c, refundStmts(c.env.DB, o, amount, uid(c)))
   return c.json({ ok: true })
 })
 
@@ -185,8 +162,8 @@ admin.post('/refunds/:id/done', async (c) => {
   if (!o.confirmed_at && !checked) throw new ApiError(409, '입금을 확인한 적이 없는 주문입니다. 통장에서 입금을 먼저 확인해 주세요.')
   await runChecked(c, [
     db.prepare(`UPDATE refunds SET status = 'DONE', processed_by = ?, processed_at = ? WHERE refund_id = ? AND status = 'WAIT'`).bind(uid(c), at, r.refund_id),
-    // 입금 확인자도 함께 기록해야 매출(입금 - 환불)이 맞는다
-    db.prepare(`UPDATE orders SET status = 'REFUNDED', confirmed_by = COALESCE(confirmed_by, ?), confirmed_at = COALESCE(confirmed_at, ?)
+    // 입금 확인자도 함께 기록해야 매출(입금 - 환불)이 맞는다. 공기계가 자동 확정한 주문은 확인자를 비워 둔다
+    db.prepare(`UPDATE orders SET status = 'REFUNDED', confirmed_by = CASE WHEN confirm_method = 'AUTO' THEN confirmed_by ELSE COALESCE(confirmed_by, ?) END, confirmed_at = COALESCE(confirmed_at, ?)
       WHERE order_id = ? AND changes() > 0`).bind(uid(c), at, r.order_id),
     audit(db, uid(c), '환불완료', 'refunds', r.refund_id, `주문 ${r.order_id}, ${r.amount}원${o.confirmed_at ? '' : ', 통장 입금 확인함'}`),
     notiUser(db, o.user_id, 'REFUNDED', '환불이 완료되었습니다', `${describe(o)} 건 ${r.amount.toLocaleString('ko-KR')}원을 보냈습니다.`),
@@ -490,6 +467,7 @@ const numIn = (min: number, max: number) => (v: string) => /^\d+$/.test(v) && +v
 const SETTING_RULES: Record<string, (v: string) => boolean> = {
   DEPOSIT_DUE_HOURS: numIn(1, 72), REFUND_LIMIT_HOURS: numIn(0, 720), PASS_REMIND_DAYS: numIn(1, 60), START_REMIND_MIN: numIn(5, 1440),
   OPEN_TIME: (v) => /^([01]\d|2[0-3]):00$/.test(v), CLOSE_TIME: (v) => /^(0[1-9]|1\d|2[0-4]):00$/.test(v),
+  BANK_PUSH_MODE: (v) => ['OFF', 'CAPTURE', 'SHADOW', 'LIVE'].includes(v), BANK_PUSH_ALERT_MIN: numIn(10, 720), BANK_PUSH_HOLD_CANCEL: (v) => v === 'Y' || v === 'N',
   BANK_NAME: (v) => v.length <= 30, BANK_ACCOUNT: (v) => /^[\d-]{0,30}$/.test(v), BANK_HOLDER: (v) => v.length <= 30,
 }
 admin.get('/settings', owner, async (c) => c.json({ list: await all(c.env.DB, 'SELECT setting_key, setting_value, description, updated_at FROM settings') }))

@@ -23,7 +23,7 @@ npm run dev          # http://localhost:5173
 
 - `npm test`: 테스트
 - `npm run build`: 타입 검사 후 화면 빌드
-- 5분 작업(자동취소, 알림, 환불 완료 30일 뒤 계좌번호·예금주 삭제)을 로컬에서 바로 실행: `npx wrangler dev --test-scheduled` 후 `/cdn-cgi/handler/scheduled` 호출
+- 5분 작업(자동취소, 알림, 환불 완료 30일 뒤 계좌번호·예금주 삭제, 90일 지난 입금 알림 원문 삭제, 공기계 끊김 확인)을 로컬에서 바로 실행: `npx wrangler dev --test-scheduled` 후 `/cdn-cgi/handler/scheduled` 호출
 
 ## 배포 전 준비
 
@@ -36,6 +36,22 @@ npm run dev          # http://localhost:5173
 3. `npm run admin:sql`로 첫 최종관리자 계정 만들기
 4. 최종관리자로 로그인해 운영 설정에서 입금 계좌 저장 (저장 전에는 예약을 받지 않음)
 5. `npm run build` 후 `npx wrangler deploy --env test`
+
+## 공기계 입금 알림
+
+은행 알림을 받는 폰(공기계)이 `/dpush`로 알림을 보내면 주문과 맞춰 확정합니다. 운영 설정의 "공기계 입금 알림"은 끔 → 수집만 → 맞추기만 → 자동 확정 순서로 켭니다.
+
+- **은행 추가**: 실제 알림 문구를 받은 뒤 `server/lib/bankparse.ts`의 `BANK_PARSERS`에 앱(package 이름)별 읽기 함수를 추가. 등록 전에는 모든 알림을 "읽지 못한 문구"로 저장만 함
+- **자동 확정 조건**: 금액이 같고, 이름이 공백·기호를 뺀 뒤 완전히 같은 신청이 딱 1건. 나머지는 추천이나 미매칭으로 남아 직원이 처리 (`server/lib/deposits.ts`의 `decide`)
+
+요청 형식(JSON, 16KB까지). 헤더는 `Authorization: Bearer <토큰>`, `X-Device-Id: <폰 고유값>`(8~200자)이고, 시각은 한국시간 `YYYY-MM-DD HH:MM:SS`입니다.
+
+| 주소 | 항목 |
+|---|---|
+| `POST /dpush/ingest` | `dedup_key`(8~200자), `package_name`, `raw_text`(2,000자까지), `posted_at` |
+| `POST /dpush/heartbeat` | 모두 선택: `battery`(0~100), `charging`·`listener`(true/false), `selftest_ok_at`, `queue_cnt`, `bank_noti_cnt`, `app_ver` |
+
+앱은 200을 받은 알림만 대기열에서 지웁니다. 401은 토큰 폐기나 다른 폰이므로 대기열을 두고 전송을 멈추고, 429와 5xx는 잠시 뒤 다시 보냅니다. 다시 보낼 때는 같은 `dedup_key`를 씁니다.
 
 ## Android 앱
 

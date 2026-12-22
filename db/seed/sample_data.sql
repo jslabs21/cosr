@@ -82,6 +82,22 @@ WITH RECURSIVE t(space_id, use_date, end_date, pass_id) AS (
 )
 SELECT space_id, use_date, pass_id FROM t;
 
+-- 공기계 입금 알림: 자동 확정, 추천, 미매칭 1건씩 (토큰과 알림 문구는 가짜)
+INSERT INTO orders (order_id, user_id, order_type, list_amount, discount_amount, promo_id, amount, depositor_name, status, due_at, confirm_method, confirmed_at) VALUES
+  (8, 3, 'BOOKING', 12000, 2400, 1, 9600, '샘플고객1', 'PAID', datetime('now','+10 hours'), 'AUTO', datetime('now','+9 hours'));
+INSERT INTO bookings (booking_id, order_id, user_id, space_id, price_type, start_at, end_at, status) VALUES
+  (7, 8, 3, 2, 'HOUR', date('now','+9 hours','+4 days') || ' 13:00:00', date('now','+9 hours','+4 days') || ' 17:00:00', 'CONFIRMED');
+INSERT INTO slot_locks (space_id, slot_start, booking_id)
+  SELECT 2, date('now','+9 hours','+4 days') || value, 7 FROM json_each('[" 13:00:00"," 14:00:00"," 15:00:00"," 16:00:00"]');
+
+INSERT INTO bank_devices (device_id, name, token_hash, token_tail, created_by) VALUES
+  (1, '[샘플] 공기계', 'SAMPLE_FAKE_TOKEN_HASH', '0000', 1);
+
+INSERT INTO bank_deposits (device_id, dedup_key, package_name, raw_text, posted_at, direction, amount, depositor_name, trx_at, match_status, order_id, suggest_order_id, note) VALUES
+  (1, 'SAMPLE-1', 'com.example.bank', '[샘플] 입금 9,600원 샘플고객1', datetime('now','+9 hours'), 'IN', 9600, '샘플고객1', datetime('now','+9 hours'), 'AUTO',      8,    NULL, NULL),
+  (1, 'SAMPLE-2', 'com.example.bank', '[샘플] 입금 4,800원 홍샘플',   datetime('now','+9 hours'), 'IN', 4800, '홍샘플',    datetime('now','+9 hours'), 'SUGGEST',   NULL, 1,    '금액 일치, 입금자명 다름'),
+  (1, 'SAMPLE-3', 'com.example.bank', '[샘플] 입금 7,777원 김샘플',   datetime('now','+9 hours'), 'IN', 7777, '김샘플',    datetime('now','+9 hours'), 'UNMATCHED', NULL, NULL, '맞는 주문 없음');
+
 INSERT INTO refunds (order_id, amount, bank_name, account_enc, holder_name, status) VALUES
   (5, 2400, '샘플은행', NULL, '샘플고객1', 'WAIT');
 

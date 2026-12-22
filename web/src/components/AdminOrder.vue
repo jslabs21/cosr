@@ -48,7 +48,7 @@ const submit = () => mode.value === 'cancel'
         <dt>신청</dt><dd class="num">{{ ymdhm(o.created_at) }}</dd>
         <template v-if="o.status === 'PENDING'"><dt>입금기한</dt><dd class="num">{{ ymdhm(o.due_at) }}</dd></template>
         <template v-if="o.claimed_at"><dt>입금했어요</dt><dd class="num">{{ ymdhm(o.claimed_at) }}</dd></template>
-        <template v-if="o.confirmed_at"><dt>입금 확인</dt><dd class="num">{{ ymdhm(o.confirmed_at) }}</dd></template>
+        <template v-if="o.confirmed_at"><dt>입금 확인</dt><dd class="num">{{ ymdhm(o.confirmed_at) }}{{ o.confirm_method === 'AUTO' ? ' (공기계 자동 확정)' : '' }}</dd></template>
         <template v-if="o.cancelled_at"><dt>취소</dt><dd class="num">{{ ymdhm(o.cancelled_at) }} ({{ ({ CUSTOMER: '고객', EXPIRED: '기한초과', ADMIN: '관리자' } as any)[o.cancel_reason] }})</dd></template>
         <template v-if="o.refund_id"><dt>환불</dt><dd class="num">{{ won(o.refund_amount) }} {{ o.refund_status === 'DONE' ? '완료' : '대기' }}</dd></template>
       </dl>

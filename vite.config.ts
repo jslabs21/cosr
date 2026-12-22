@@ -5,5 +5,5 @@ export default defineConfig({
   root: 'web',
   plugins: [vue()],
   build: { outDir: '../dist', emptyOutDir: true },
-  server: { port: 5173, proxy: { '/api': 'http://127.0.0.1:8787', '/files': 'http://127.0.0.1:8787' } },
+  server: { port: 5173, proxy: { '/api': 'http://127.0.0.1:8787', '/files': 'http://127.0.0.1:8787', '/dpush': 'http://127.0.0.1:8787' } },
 })

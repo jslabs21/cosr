@@ -15,6 +15,7 @@ void load()
     <div class="row between"><h1>대시보드</h1><span v-if="d" class="sub">{{ ymd(d.today) }}</span></div>
     <div v-if="d" class="tiles">
       <RouterLink to="/admin/deposits" class="card" :class="{ hot: d.summary.claimed }"><span>입금 확인 요청</span><b class="num">{{ d.summary.claimed }}건</b><small>입금 대기 {{ d.summary.pending }}건</small></RouterLink>
+      <RouterLink v-if="d.summary.deposit_open" to="/admin/bank-deposits" class="card hot"><span>확인할 입금내역</span><b class="num">{{ d.summary.deposit_open }}건</b></RouterLink>
       <RouterLink to="/admin/refunds" class="card" :class="{ hot: d.summary.refund_wait }"><span>환불 대기</span><b class="num">{{ d.summary.refund_wait }}건</b></RouterLink>
       <RouterLink to="/admin/calendar" class="card"><span>오늘 확정 예약</span><b class="num">{{ d.summary.today_bookings }}건</b></RouterLink>
       <RouterLink to="/admin/passes" class="card"><span>이용 중인 이용권</span><b class="num">{{ d.summary.active_passes }}건</b></RouterLink>

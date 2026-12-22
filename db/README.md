@@ -2,7 +2,7 @@
 
 | 파일 | 용도 | 시험 DB | 운영 DB |
 |---|---|---|---|
-| migrations/0001_init.sql | 테이블 20개, 인덱스, 기본 지점 1건, 운영 설정 기본값 | 실행 | 실행 |
+| migrations/0001_init.sql | 테이블 22개, 인덱스, 기본 지점 1건, 운영 설정 기본값 | 실행 | 실행 |
 | seed/sample_data.sql | 샘플 데이터(모두 임의 값) | 1회 실행 | **실행 금지** |
 
 DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 `0002_*.sql`을 새로 만듭니다.
@@ -53,7 +53,7 @@ UPDATE orders SET status='CLAIMED', claimed_at=:now
  WHERE order_id=? AND user_id=? AND status='PENDING' AND due_at > :now;
 ```
 
-**기한초과 자동취소** (batch 하나로, 이 순서대로. CLAIMED는 대상이 아님)
+**기한초과 자동취소** (batch 하나로, 이 순서대로. CLAIMED는 대상이 아님. BANK_PUSH_HOLD_CANCEL=Y이고 공기계가 끊긴 동안은 서버가 실행하지 않음)
 ```sql
 DELETE FROM slot_locks WHERE booking_id IN (SELECT b.booking_id FROM bookings b JOIN orders o ON o.order_id=b.order_id WHERE o.status='PENDING' AND o.due_at<=:now);
 DELETE FROM pass_locks WHERE pass_id IN (SELECT p.pass_id FROM passes p JOIN orders o ON o.order_id=p.order_id WHERE o.status='PENDING' AND o.due_at<=:now);
@@ -61,5 +61,14 @@ UPDATE bookings SET status='CANCELLED', cancelled_at=:now, cancel_reason='EXPIRE
 UPDATE passes SET status='CANCELLED', cancelled_at=:now, cancel_reason='EXPIRED' WHERE order_id IN (SELECT order_id FROM orders WHERE status='PENDING' AND due_at<=:now);
 UPDATE orders SET status='EXPIRED' WHERE status='PENDING' AND due_at<=:now;
 ```
+
+**공기계 입금 자동 확정** (BANK_PUSH_MODE가 LIVE일 때만. batch 하나로)
+```sql
+UPDATE orders SET status='PAID', confirm_method='AUTO', confirmed_at=:now WHERE order_id=? AND status IN ('PENDING','CLAIMED');
+UPDATE bookings SET status='CONFIRMED' WHERE order_id=? AND status='HOLD' AND EXISTS (SELECT 1 FROM orders o WHERE o.order_id=bookings.order_id AND o.status='PAID');
+UPDATE passes SET status='ACTIVE' WHERE order_id=? AND status='HOLD' AND EXISTS (SELECT 1 FROM orders o WHERE o.order_id=passes.order_id AND o.status='PAID');
+UPDATE bank_deposits SET match_status='AUTO', order_id=:order WHERE deposit_id=? AND match_status='NEW' AND EXISTS (SELECT 1 FROM orders o WHERE o.order_id=:order AND o.status='PAID');
+```
+주문 하나에 입금 하나만 연결됩니다(UNIQUE). 두 번째 입금을 연결하면 batch 전체가 취소됩니다. SHADOW는 주문을 바꾸지 않으므로 AUTO가 아니라 SUGGEST로 저장합니다. 알림 저장은 `ON CONFLICT(dedup_key) DO NOTHING`으로 중복을 무시합니다.
 
 **월 이용권 종료일**: 1월 31일 시작처럼 다음 달에 같은 날이 없으면 JS와 SQLite 모두 3월로 넘어갑니다. 말일로 맞추는 처리가 필요합니다.

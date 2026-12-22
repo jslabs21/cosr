@@ -10,13 +10,16 @@ const tab = ref<'price' | 'set'>('price')
 const products = useList('/admin/products'), grades = ref<any[]>([]), s = ref<Record<string, string>>({})
 const g = ref<any>(null), p = ref<any>(null)
 const loadGrades = () => attempt(async () => { grades.value = (await api.get('/admin/spaces')).grades })
-const loadSet = () => attempt(async () => { s.value = Object.fromEntries((await api.get('/admin/settings')).list.map((r: any) => [r.setting_key, r.setting_value])) })
+let saved: Record<string, string> = {}
+const loadSet = () => attempt(async () => { saved = Object.fromEntries((await api.get('/admin/settings')).list.map((r: any) => [r.setting_key, r.setting_value])); s.value = { ...saved } })
 void loadGrades()
 void loadSet()
 async function saveGrade() { const b = g.value; if (await attempt(() => (b.grade_id ? api.put(`/admin/grades/${b.grade_id}`, b) : api.post('/admin/grades', b)), '저장했습니다.')) { g.value = null; await Promise.all([loadGrades(), products.load()]) } }
 async function saveProduct() { const b = p.value; if (await attempt(() => (b.product_id ? api.put(`/admin/products/${b.product_id}`, b) : api.post('/admin/products', b)), '저장했습니다.')) { p.value = null; await products.load() } }
 // v-model.number가 아닌 number 입력도 숫자로 바뀔 수 있어 문자열로 맞춘다
-const saveSet = async () => { await attempt(() => api.put('/admin/settings', Object.fromEntries(Object.entries(s.value).map(([k, v]) => [k, String(v)]))), '저장했습니다.'); await loadSet() }
+// 바꾼 값만 보내야 다른 사람이 그 사이 바꾼 설정을 되돌리지 않는다
+const saveSet = async () => { if (await attempt(() => api.put('/admin/settings', Object.fromEntries(Object.entries(s.value).map(([k, v]) => [k, String(v)]).filter(([k, v]) => saved[k] !== v))), '저장했습니다.')) await loadSet() }
+const MODES = [['OFF', '끔: 받지 않음'], ['CAPTURE', '수집만: 알림 문구 확인용'], ['SHADOW', '맞추기만: 추천까지만 하고 직원이 확정'], ['LIVE', '자동 확정: 금액과 이름이 같으면 바로 확정']]
 const HOURS = Array.from({ length: 25 }, (_, h) => `${String(h).padStart(2, '0')}:00`)
 </script>
 <template>
@@ -45,6 +48,11 @@ const HOURS = Array.from({ length: 25 }, (_, h) => `${String(h).padStart(2, '0')
         </div></section>
       <section class="card stack"><h2>알림</h2>
         <div class="cols"><label class="f">이용 시작 전(분)<input v-model="s.START_REMIND_MIN" type="number" min="5" max="1440" required /></label><label class="f">이용권 만료 전(일)<input v-model="s.PASS_REMIND_DAYS" type="number" min="1" max="60" required /></label></div></section>
+      <section class="card stack"><h2>공기계 입금 알림</h2>
+        <label class="f">동작<select v-model="s.BANK_PUSH_MODE"><option v-for="[v, n] in MODES" :key="v" :value="v">{{ n }}</option></select></label>
+        <div class="cols"><label class="f">끊김 판단(분)<input v-model="s.BANK_PUSH_ALERT_MIN" type="number" min="10" max="720" required /></label></div>
+        <label class="ck"><input v-model="s.BANK_PUSH_HOLD_CANCEL" type="checkbox" true-value="Y" false-value="N" />공기계가 모두 끊긴 동안 입금기한 자동취소 멈추기</label>
+        <p class="sub small">자동 확정일 때만 멈춥니다. 다시 연결되면 10분 뒤부터 취소하고, 이용 시작 시각이 지난 미입금 예약은 계속 취소합니다.</p></section>
       <div class="row end"><button class="btn main">저장</button></div>
     </form>
     <Modal v-if="g" :title="g.grade_id ? '등급 수정' : '등급 등록'" small @close="g = null"><form class="stack" @submit.prevent="saveGrade"><label class="f">등급명<input v-model="g.name" maxlength="50" required /></label><label class="f">순서<input v-model.number="g.sort_no" type="number" min="0" required /></label><button class="btn main wide">저장</button></form></Modal>

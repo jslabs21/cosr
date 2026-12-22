@@ -1,4 +1,5 @@
 import { ApiError, type Ctx, type Env } from '../env.ts'
+import { deviceAlerts, holdCancel } from './bankdevice.ts'
 import { activePromo, all, audit, getSettings, isUnique, notiStaff, notiUser, one, priceOf, run, runChecked, waiter } from './db.ts'
 import { addDays, addMinutes, dateRange, hourAt, now, passEndDate, toMs, today } from './time.ts'
 
@@ -14,7 +15,8 @@ export interface Space {
 
 export interface OrderRow {
   order_id: number; user_id: number; order_type: 'BOOKING' | 'PASS'; amount: number; status: string
-  confirmed_at: string | null; res_status: string; start_at: string; end_at: string; space_name: string
+  confirmed_at: string | null; confirm_method: 'STAFF' | 'AUTO'; res_status: string; start_at: string; end_at: string; space_name: string
+  depositor_name: string; created_at: string
 }
 
 export type HourState = 'FREE' | 'BOOKED' | 'CLOSED' | 'PAST'
@@ -163,7 +165,7 @@ export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: Pa
 /** 예약과 이용권을 한 모양으로 조회하는 공통 SQL */
 export const ORDER_SQL = `
   SELECT o.order_id, o.user_id, o.order_type, o.list_amount, o.discount_amount, o.amount, o.depositor_name, o.status,
-         o.due_at, o.claimed_at, o.confirmed_at, o.created_at, u.name AS user_name, u.phone AS user_phone,
+         o.due_at, o.claimed_at, o.confirmed_at, o.confirm_method, o.created_at, u.name AS user_name, u.phone AS user_phone,
          s.space_id, s.name AS space_name, s.image_path, b.price_type, pp.name AS product_name,
          COALESCE(b.status, p.status) AS res_status,
          COALESCE(b.start_at, p.start_date) AS start_at, COALESCE(b.end_at, p.end_date) AS end_at,
@@ -182,6 +184,39 @@ export const findOrder = (db: D1Database, id: number) => one<OrderRow>(db, `${OR
 
 export const describe = (o: OrderRow) =>
   o.order_type === 'BOOKING' ? `${o.space_name} ${o.start_at.slice(0, 16)}` : `${o.space_name} ${o.start_at} ~ ${o.end_at}`
+
+/**
+ * 입금 확인 → 예약 확정. 직원 확인과 공기계 자동 확정이 같이 쓴다.
+ * by가 null이면 자동 확정. after가 true면 바로 앞 문장(입금 내역 연결)이 0건일 때 같이 0건이 된다.
+ */
+export function confirmStmts(db: D1Database, o: OrderRow, by: number | null, after = false) {
+  const [table, to] = o.order_type === 'BOOKING' ? ['bookings', 'CONFIRMED'] : ['passes', 'ACTIVE']
+  // 고객이 환불 없이 취소한 건은 입금 사실만 기록하고 취소 상태는 그대로 둔다
+  const cancelled = o.res_status === 'CANCELLED'
+  return [
+    // 조회한 뒤 고객이 취소했으면 0건이 되도록 예약 상태도 함께 확인
+    db.prepare(`UPDATE orders SET status = 'PAID', confirmed_by = ?, confirmed_at = ?, confirm_method = ? WHERE order_id = ? AND status IN ('PENDING','CLAIMED')
+      AND EXISTS (SELECT 1 FROM ${table} r WHERE r.order_id = orders.order_id AND r.status = ?)${after ? ' AND changes() > 0' : ''}`)
+      .bind(by, now(), by === null ? 'AUTO' : 'STAFF', o.order_id, o.res_status),
+    ...(cancelled ? [] : [db.prepare(`UPDATE ${table} SET status = '${to}' WHERE order_id = ? AND status = 'HOLD' AND changes() > 0`).bind(o.order_id)]),
+    audit(db, by, by === null ? '자동입금확인' : '입금확인', 'orders', o.order_id, `${o.status} → PAID, ${o.amount}원${cancelled ? ', 취소된 예약' : ''}`),
+    ...(cancelled ? [] : [notiUser(db, o.user_id, 'CONFIRMED', '입금이 확인되었습니다', `${describe(o)} 이용이 확정되었습니다.`)]),
+  ]
+}
+
+/** 취소된 주문을 환불 대기로. 입금 내역에 연결하면서 부르면(after) 입금 확인자도 기록한다 */
+export function refundStmts(db: D1Database, o: OrderRow, amount: number, by: number, after = false) {
+  const at = now()
+  return [
+    after
+      ? db.prepare(`UPDATE orders SET status = 'REFUND_WAIT', confirmed_by = COALESCE(confirmed_by, ?), confirmed_at = COALESCE(confirmed_at, ?)
+          WHERE order_id = ? AND status = ? AND changes() > 0`).bind(by, at, o.order_id, o.status)
+      : db.prepare(`UPDATE orders SET status = 'REFUND_WAIT' WHERE order_id = ? AND status = ?`).bind(o.order_id, o.status),
+    db.prepare('INSERT INTO refunds (order_id, amount, created_at) SELECT ?, ?, ? WHERE changes() > 0').bind(o.order_id, amount, at),
+    audit(db, by, '환불등록', 'orders', o.order_id, `${o.status} → REFUND_WAIT, ${amount}원`),
+    notiUser(db, o.user_id, 'CANCELLED', '환불계좌를 입력해 주세요', `${describe(o)} 환불을 위해 계좌를 입력해 주세요.`),
+  ]
+}
 
 /** 이용 시작까지 환불 기준시간 이상 남았는지 */
 export const refundable = (startAt: string, limitHours: number) => toMs(startAt) - toMs(now()) >= limitHours * 3600_000
@@ -232,7 +267,11 @@ export async function cancelOrder(c: Ctx, o: OrderRow, opt: CancelOption) {
 export async function expireOrders(env: Env, wait: (p: Promise<unknown>) => void) {
   const db = env.DB
   const at = now()
-  const target = `SELECT order_id FROM orders WHERE status = 'PENDING' AND due_at <= ?1`
+  // 공기계가 끊겨 입금 알림을 못 받는 동안은 이용 시작 시각이 지난 것만 취소한다
+  const started = (await holdCancel(db, at)) ? ` AND (EXISTS (SELECT 1 FROM bookings x WHERE x.order_id = orders.order_id AND x.start_at <= ?1)
+    OR EXISTS (SELECT 1 FROM passes x WHERE x.order_id = orders.order_id AND x.start_date <= substr(?1, 1, 10)))` : ''
+  const cond = `status = 'PENDING' AND due_at <= ?1${started}`
+  const target = `SELECT order_id FROM orders WHERE ${cond}`
   if (!(await one(db, `${target} LIMIT 1`, at))) return
   const q = (sql: string) => db.prepare(sql).bind(at)
   await run(env, wait, [
@@ -245,14 +284,16 @@ export async function expireOrders(env: Env, wait: (p: Promise<unknown>) => void
     q(`DELETE FROM pass_locks WHERE pass_id IN (SELECT pass_id FROM passes WHERE order_id IN (${target}))`),
     q(`UPDATE bookings SET status = 'CANCELLED', cancelled_at = ?1, cancel_reason = 'EXPIRED' WHERE order_id IN (${target})`),
     q(`UPDATE passes SET status = 'CANCELLED', cancelled_at = ?1, cancel_reason = 'EXPIRED' WHERE order_id IN (${target})`),
-    q(`UPDATE orders SET status = 'EXPIRED' WHERE status = 'PENDING' AND due_at <= ?1`),
+    q(`UPDATE orders SET status = 'EXPIRED' WHERE ${cond}`),
   ])
 }
 
+/** 입금 알림 원문(이름, 잔액 포함)을 보관하는 기간(일). 금액과 처리 이력은 남긴다 */
+const DEPOSIT_RAW_KEEP_DAYS = 90
 /** 환불을 마친 뒤 계좌번호와 예금주를 보관하는 기간(일) */
 const REFUND_ACCOUNT_KEEP_DAYS = 30
 
-/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 지난 세션과 환불계좌 정리 */
+/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 지난 세션·환불계좌·입금 알림 원문 정리, 공기계 상태 확인 */
 export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
   await expireOrders(env, wait)
   const db = env.DB
@@ -270,6 +311,8 @@ export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
     db.prepare(`UPDATE refunds SET account_enc = NULL, holder_name = NULL
       WHERE status = 'DONE' AND processed_at <= ? AND (account_enc IS NOT NULL OR holder_name IS NOT NULL)`)
       .bind(addMinutes(at, -REFUND_ACCOUNT_KEEP_DAYS * 24 * 60)),
+    db.prepare('UPDATE bank_deposits SET raw_text = NULL WHERE created_at <= ? AND raw_text IS NOT NULL').bind(addMinutes(at, -DEPOSIT_RAW_KEEP_DAYS * 24 * 60)),
+    ...deviceAlerts(db, at, s),
   ]
   // 만료 예정 알림은 새벽에 울리지 않도록 9시 이후에만
   if (at.slice(11, 13) >= '09') {
