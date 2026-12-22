@@ -56,9 +56,11 @@ auth.put('/me/password', async (c) => {
   await limitTry(c, `pw:${u.user_id}`)
   const b = await readBody(c)
   const next = password(b, 'new_password')
+  if (typeof b.password !== 'string') throw new ApiError(400, '현재 비밀번호를 입력해 주세요.')
+  const cur = b.password.slice(0, 100)
   const row = await one<{ password_hash: string }>(c.env.DB, 'SELECT password_hash FROM users WHERE user_id = ?', u.user_id)
-  if (!(await verifyPassword(String(b.password ?? '').slice(0, 100), row!.password_hash))) throw new ApiError(400, '현재 비밀번호가 맞지 않습니다.')
-  if (b.password === next) throw new ApiError(400, '현재와 다른 비밀번호를 입력해 주세요.')
+  if (!(await verifyPassword(cur, row!.password_hash))) throw new ApiError(400, '현재 비밀번호가 맞지 않습니다.')
+  if (cur === next) throw new ApiError(400, '현재와 다른 비밀번호를 입력해 주세요.')
   await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'N' WHERE user_id = ?`).bind(await hashPassword(next), u.user_id),
     c.env.DB.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?').bind(u.user_id, c.get('tokenHash')),

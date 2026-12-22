@@ -61,6 +61,9 @@ describe('로그인과 권한', () => {
     const r = await t.call(admin, 'POST', '/api/admin/staff', { email: 's2@t.co', name: '직원2', phone: '01011112222' })
     const tk = (await t.call(null, 'POST', '/api/login', { email: 's2@t.co', password: r.body.temp_password })).body.token
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
+    // 임시 비밀번호를 그대로 다시 쓸 수 없다 (배열로 보내 비교를 피하는 경우 포함)
+    for (const password of [r.body.temp_password, [r.body.temp_password], undefined]) expect((await t.call(tk, 'PUT', '/api/me/password', { password, new_password: r.body.temp_password })).status).toBe(400)
+    expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
     expect((await t.call(tk, 'PUT', '/api/me/password', { password: r.body.temp_password, new_password: 'newpass12' })).status).toBe(200)
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(200)
     expect((await t.call(tk, 'POST', '/api/admin/users/1/temp-password')).status).toBe(404)
