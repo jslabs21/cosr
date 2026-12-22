@@ -10,23 +10,24 @@ import { useList } from '../../lib/list'
 import { ask, attempt, latestOnly } from '../../lib/ui'
 const query = ref({ status: 'WAIT' })
 const { rows, total, size, page, loading, load } = useList('/admin/refunds', query)
-const cur = ref<any>(null), acc = ref<any>(null), edit = ref(false), busy = ref(false)
+const cur = ref<any>(null), acc = ref<any>(null), edit = ref(false), checked = ref(false), busy = ref(false)
 const form = ref({ bank_name: '', account_no: '', holder_name: '' })
 const latest = latestOnly() // 늦게 온 다른 건의 계좌가 보이면 잘못 송금할 수 있다
 async function open(r: any) {
   cur.value = r
   acc.value = null
   edit.value = false
+  checked.value = false
   form.value = { bank_name: '', account_no: '', holder_name: '' }
   if (r.refund_status === 'WAIT' && r.has_account) await latest(() => api.get(`/admin/refunds/${r.refund_id}/account`), (a) => { if (cur.value?.refund_id === r.refund_id) acc.value = a })
 }
-async function act(path: string, okText: string) {
+async function act(path: string, okText: string, body = {}) {
   busy.value = true
-  if (await attempt(() => api.post(`/admin/refunds/${cur.value.refund_id}/${path}`), okText)) cur.value = null
+  if (await attempt(() => api.post(`/admin/refunds/${cur.value.refund_id}/${path}`, body), okText)) cur.value = null
   busy.value = false
   await load()
 }
-const done = async () => { if (await ask('송금을 마쳤나요?', `${acc.value.bank_name} ${acc.value.account_no} ${acc.value.holder_name}\n${won(cur.value.refund_amount)}`, '환불 완료')) await act('done', '환불 완료로 처리했습니다.') }
+const done = async () => { if (await ask('송금을 마쳤나요?', `${acc.value.bank_name} ${acc.value.account_no} ${acc.value.holder_name}\n${won(cur.value.refund_amount)}`, '환불 완료')) await act('done', '환불 완료로 처리했습니다.', { deposit_checked: checked.value }) }
 const none = async () => { if (await ask('입금 내역이 없나요?', '통장에 입금이 없었던 경우에만 사용하세요. 환불 없이 취소로 끝나고 고객에게 알림이 갑니다.', '입금 없음으로 종료', true)) await act('void', '종료했습니다.') }
 async function saveAcc() {
   if (!(await attempt(() => api.put(`/admin/refunds/${cur.value.refund_id}/account`, form.value), '저장했습니다.'))) return
@@ -60,12 +61,13 @@ async function saveAcc() {
       </dl>
       <template v-if="cur.refund_status === 'WAIT'">
         <p v-if="!cur.confirmed_at" class="warn">직원이 입금을 확인한 적이 없는 주문입니다. 통장에 입금이 있는지 먼저 확인해 주세요.</p>
+        <label v-if="!cur.confirmed_at" class="ck"><input v-model="checked" type="checkbox" />통장에서 {{ cur.depositor_name }} 이름의 {{ won(cur.amount) }} 입금을 확인했습니다</label>
         <p v-if="!cur.has_account && !edit" class="sub">고객이 아직 환불계좌를 입력하지 않았습니다.</p>
-        <form v-if="edit" class="card stack" @submit.prevent="saveAcc"><AccountFields v-model="form" /><button class="btn main">계좌 저장</button></form>
+        <form v-if="edit" class="card stack" @submit.prevent="saveAcc"><p class="sub small">저장하면 고객에게 알림이 가고, 변경 전·후가 작업 이력에 남습니다.</p><AccountFields v-model="form" /><button class="btn main">계좌 저장</button></form>
         <div class="row end">
           <button v-if="!cur.confirmed_at" class="btn danger" :disabled="busy" @click="none">입금 없음</button>
           <button v-if="!edit" class="btn" @click="edit = true">계좌 직접 입력</button>
-          <button class="btn main" :disabled="busy || !acc" @click="done">환불 완료</button>
+          <button class="btn main" :disabled="busy || !acc || (!cur.confirmed_at && !checked)" @click="done">환불 완료</button>
         </div>
       </template>
     </Modal>

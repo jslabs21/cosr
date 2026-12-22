@@ -16,7 +16,7 @@ const PAGE = 30
 
 /** 목록 + 전체 건수. 정렬은 sql 안에 포함 */
 async function paged(c: Ctx, sql: string, ...args: (string | number | null)[]) {
-  const page = Math.max(1, Math.trunc(Number(c.req.query('page'))) || 1)
+  const page = Math.min(100_000, Math.max(1, Math.trunc(Number(c.req.query('page'))) || 1))
   const [list, cnt] = await Promise.all([
     all(c.env.DB, `${sql} LIMIT ${PAGE} OFFSET ${(page - 1) * PAGE}`, ...args),
     one<{ n: number }>(c.env.DB, `SELECT count(*) n FROM (${sql})`, ...args),
@@ -150,30 +150,45 @@ admin.get('/refunds/:id/account', async (c) => {
   return c.json({ bank_name: r.bank_name, account_no: no, holder_name: r.holder_name })
 })
 
-/** 고객이 전화 등으로 알려 준 계좌를 직원이 대신 입력 */
+/** 이력용 계좌 표시: 은행과 뒤 4자리만 */
+const maskAccount = (bank: string | null, no: string) => `${bank ?? ''} ****${no.slice(-4)}`
+
+/** 고객이 전화 등으로 알려 준 계좌를 직원이 대신 입력. 고객에게 알리고 변경 전·후를 이력에 남긴다 */
 admin.put('/refunds/:id/account', async (c) => {
   const r = await theRefund(c)
-  const b = await readBody(c)
+  const b = await readBody(c), db = c.env.DB
+  const bank = text(b, 'bank_name', '은행', 30), holder = text(b, 'holder_name', '예금주', 30)
   const no = text(b, 'account_no', '계좌번호', 30).replace(/[\s-]/g, '')
   if (!/^\d{6,20}$/.test(no)) throw new ApiError(400, '계좌번호는 숫자로 입력해 주세요.')
+  const before = r.account_enc
+    ? await decryptAccount(r.account_enc, c.env.ACCOUNT_KEY).then((x) => maskAccount(r.bank_name, x), () => `${r.bank_name} (읽을 수 없음)`)
+    : '없음'
+  const after = maskAccount(bank, no)
+  const o = (await findOrder(db, r.order_id))!
   await runChecked(c, [
-    c.env.DB.prepare(`UPDATE refunds SET bank_name = ?, account_enc = ?, holder_name = ? WHERE refund_id = ? AND status = 'WAIT'`)
-      .bind(text(b, 'bank_name', '은행', 30), await encryptAccount(no, c.env.ACCOUNT_KEY), text(b, 'holder_name', '예금주', 30), r.refund_id),
-    audit(c.env.DB, uid(c), '환불계좌입력', 'refunds', r.refund_id),
+    // 그 사이 고객이 계좌를 바꿨으면 이력의 "변경 전"이 틀리므로 0건 처리
+    db.prepare(`UPDATE refunds SET bank_name = ?, account_enc = ?, holder_name = ? WHERE refund_id = ? AND status = 'WAIT' AND account_enc IS ?`)
+      .bind(bank, await encryptAccount(no, c.env.ACCOUNT_KEY), holder, r.refund_id, r.account_enc),
+    audit(db, uid(c), '환불계좌입력', 'refunds', r.refund_id, `${before} → ${after}`),
+    notiUser(db, o.user_id, 'REFUND_ACCOUNT', '환불계좌가 변경되었습니다', `직원이 ${describe(o)} 건의 환불계좌를 ${after}(으)로 입력했습니다. 요청하신 적이 없다면 바로 문의해 주세요.`),
   ])
   return c.json({ ok: true })
 })
 
-/** 송금을 마친 뒤 완료 처리 */
+/** 송금을 마친 뒤 완료 처리. 직원이 입금을 확인한 적 없는 주문은 deposit_checked가 있어야 한다 */
 admin.post('/refunds/:id/done', async (c) => {
   const r = await theRefund(c)
+  const checked = (await readBody(c)).deposit_checked === true
   if (!r.account_enc) throw new ApiError(409, '환불계좌가 아직 입력되지 않았습니다.')
-  const db = c.env.DB
+  const db = c.env.DB, at = now()
   const o = (await findOrder(db, r.order_id))!
+  if (!o.confirmed_at && !checked) throw new ApiError(409, '입금을 확인한 적이 없는 주문입니다. 통장에서 입금을 먼저 확인해 주세요.')
   await runChecked(c, [
-    db.prepare(`UPDATE refunds SET status = 'DONE', processed_by = ?, processed_at = ? WHERE refund_id = ? AND status = 'WAIT'`).bind(uid(c), now(), r.refund_id),
-    db.prepare(`UPDATE orders SET status = 'REFUNDED' WHERE order_id = ? AND changes() > 0`).bind(r.order_id),
-    audit(db, uid(c), '환불완료', 'refunds', r.refund_id, `주문 ${r.order_id}, ${r.amount}원`),
+    db.prepare(`UPDATE refunds SET status = 'DONE', processed_by = ?, processed_at = ? WHERE refund_id = ? AND status = 'WAIT'`).bind(uid(c), at, r.refund_id),
+    // 입금 확인자도 함께 기록해야 매출(입금 - 환불)이 맞는다
+    db.prepare(`UPDATE orders SET status = 'REFUNDED', confirmed_by = COALESCE(confirmed_by, ?), confirmed_at = COALESCE(confirmed_at, ?)
+      WHERE order_id = ? AND changes() > 0`).bind(uid(c), at, r.order_id),
+    audit(db, uid(c), '환불완료', 'refunds', r.refund_id, `주문 ${r.order_id}, ${r.amount}원${o.confirmed_at ? '' : ', 통장 입금 확인함'}`),
     notiUser(db, o.user_id, 'REFUNDED', '환불이 완료되었습니다', `${describe(o)} 건 ${r.amount.toLocaleString('ko-KR')}원을 보냈습니다.`),
   ])
   return c.json({ ok: true })

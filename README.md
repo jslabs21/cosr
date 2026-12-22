@@ -45,6 +45,7 @@ npm run dev          # http://localhost:5173
 
 ## 고칠 때 주의
 
+- `npm audit`의 높음 5건은 개발 도구(`@capacitor/cli`) 하위 패키지이고 배포물에는 없음. `npm audit fix --force`는 Capacitor를 낮추므로 실행하지 않음
 - 일시는 한국시간 문자열. 서버는 `server/lib/time.ts`, 화면은 `web/src/lib/format.ts`를 쓰고 `toISOString`은 쓰지 않음
 - 상태 변경 batch는 문장 순서에 의미가 있음 (`server/lib/db.ts` 위쪽 설명)
 - 금액, 할인, 환불 여부는 서버가 계산. 화면의 계산은 미리보기

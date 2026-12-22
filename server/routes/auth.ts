@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { ApiError, type AppEnv } from '../env.ts'
-import { closeSession, currentUser, limitLogin, openSession } from '../lib/auth.ts'
+import { closeSession, currentUser, ipKey, limitTry, openSession } from '../lib/auth.ts'
 import { DUMMY_HASH, hashPassword, verifyPassword } from '../lib/crypto.ts'
 import { isUnique, one } from '../lib/db.ts'
 import { now } from '../lib/time.ts'
@@ -9,7 +9,7 @@ import { email, password, phone, readBody, text } from '../lib/validate.ts'
 export const auth = new Hono<AppEnv>()
 
 auth.post('/signup', async (c) => {
-  await limitLogin(c, `ip:${c.req.header('cf-connecting-ip')}`)
+  await limitTry(c, ipKey(c.req.header('cf-connecting-ip')))
   const b = await readBody(c)
   const mail = email(b), pw = password(b, 'password'), name = text(b, 'name', '이름', 50), tel = phone(b)
   try {
@@ -25,7 +25,7 @@ auth.post('/signup', async (c) => {
 auth.post('/login', async (c) => {
   const b = await readBody(c)
   const mail = String(b.email ?? '').trim().toLowerCase().slice(0, 200)
-  await limitLogin(c, `ip:${c.req.header('cf-connecting-ip')}`, `mail:${mail}`)
+  await limitTry(c, ipKey(c.req.header('cf-connecting-ip')), `mail:${mail}`)
   const u = await one<{ user_id: number; password_hash: string; status: string }>(c.env.DB, 'SELECT user_id, password_hash, status FROM users WHERE email = ?', mail)
   const ok = await verifyPassword(String(b.password ?? '').slice(0, 100), u?.password_hash ?? DUMMY_HASH)
   if (!u || !ok || u.status === 'LEFT') throw new ApiError(401, '이메일 또는 비밀번호가 맞지 않습니다.')
@@ -53,7 +53,7 @@ auth.put('/me', async (c) => {
 auth.put('/me/password', async (c) => {
   const u = await currentUser(c)
   if (!u) throw new ApiError(401, '로그인이 필요합니다.')
-  await limitLogin(c, `pw:${u.user_id}`)
+  await limitTry(c, `pw:${u.user_id}`)
   const b = await readBody(c)
   const next = password(b, 'new_password')
   const row = await one<{ password_hash: string }>(c.env.DB, 'SELECT password_hash FROM users WHERE user_id = ?', u.user_id)

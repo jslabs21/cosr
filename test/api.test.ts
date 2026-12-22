@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ipKey } from '../server/lib/auth.ts'
 import { scheduled } from '../server/lib/orders.ts'
 import { setNow, setup } from './helper.ts'
 
@@ -92,6 +93,7 @@ describe('로그인과 권한', () => {
     expect((await t.call(null, 'POST', '/api/login', { email: 'b@t.co', password: 'password1' })).status).toBe(403)
     await t.call(staff, 'PUT', '/api/admin/users/4/status', { status: 'ACTIVE' })
     b = await t.login('b@t.co')
+    await t.db.prepare(`UPDATE user_sessions SET expires_at = '2099-01-01 00:00:00'`).run()
   })
 })
 
@@ -240,8 +242,8 @@ describe('취소와 환불', () => {
     const rid = await t.val('SELECT refund_id FROM refunds')
     expect((await t.call(staff, 'GET', `/api/admin/refunds/${rid}/account`)).body).toEqual({ bank_name: '국민', account_no: '123456789', holder_name: '홍길동' })
     expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/void`)).status).toBe(409)
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`)).status).toBe(200)
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`)).status).toBe(409)
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, {})).status).toBe(200)
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, {})).status).toBe(409)
     expect((await order(id)).status).toBe('REFUNDED')
     expect((await t.call(staff, 'GET', '/api/admin/dashboard')).body.summary).toMatchObject({ sales: 6000, refunds: 6000, refund_wait: 0 })
   })
@@ -294,7 +296,7 @@ describe('취소와 환불', () => {
     expect((await t.call(staff, 'POST', `/api/admin/orders/${id}/cancel`, { refund_amount: 99999 })).status).toBe(400)
     expect((await t.call(staff, 'POST', `/api/admin/orders/${id}/cancel`, { refund_amount: 6000 })).status).toBe(200)
     const rid = await t.val('SELECT refund_id FROM refunds')
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`)).status).toBe(409)
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, {})).status).toBe(409)
     expect((await t.call(b, 'PUT', `/api/my/orders/${id}/refund-account`, ACC)).status).toBe(404)
     expect((await t.call(a, 'PUT', `/api/my/orders/${id}/refund-account`, ACC)).status).toBe(200)
 
@@ -342,6 +344,67 @@ describe('월 이용권', () => {
     setNow('2027-01-27 10:00:00'); await cron(); expect(await n()).toBe(0)
     setNow('2027-01-28 08:59:00'); await cron(); expect(await n()).toBe(0)
     setNow('2027-01-28 09:00:00'); await cron(); await cron(); expect(await n()).toBe(1)
+  })
+})
+
+describe('보안 검사 회귀', () => {
+  const claimCancel = async (tk: string, o = {}) => {
+    const id = (await book(tk, o)).body.order_id
+    if (!id) return null
+    await t.call(tk, 'POST', `/api/my/orders/${id}/claim`)
+    await t.call(tk, 'POST', `/api/my/orders/${id}/cancel`, { expect_refund: true, ...ACC })
+    return id as number
+  }
+  test('S1 입금 확인이 없는 주문은 확인값이 있어야 환불 완료', async () => {
+    const id = await claimCancel(a), rid = await t.val('SELECT refund_id FROM refunds')
+    for (const body of [{}, { deposit_checked: 'true' }]) expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, body)).status).toBe(409)
+    expect((await order(id!)).status).toBe('REFUND_WAIT')
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { deposit_checked: true })).status).toBe(200)
+    expect(await order(id!)).toMatchObject({ status: 'REFUNDED', confirmed_by: 2 })
+    expect(await t.val(`SELECT detail FROM audit_logs WHERE action = '환불완료'`)).toContain('통장 입금 확인함')
+    expect((await t.call(staff, 'GET', '/api/admin/dashboard')).body.summary).toMatchObject({ sales: 6000, refunds: 6000 })
+  })
+  test('S2 직원이 환불계좌를 바꾸면 고객 알림과 가린 변경 이력', async () => {
+    await claimCancel(a)
+    const rid = await t.val('SELECT refund_id FROM refunds')
+    expect((await t.call(staff, 'PUT', `/api/admin/refunds/${rid}/account`, { bank_name: '신한', holder_name: '김', account_no: '9876543210' })).status).toBe(200)
+    expect(await t.val(`SELECT detail FROM audit_logs WHERE action = '환불계좌입력'`)).toBe('국민 ****6789 → 신한 ****3210')
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE user_id = 3 AND noti_type = 'REFUND_ACCOUNT' AND body LIKE '%****3210%' AND body NOT LIKE '%9876543210%'`)).toBe(1)
+  })
+  test('S4 푸시 토큰은 계정당 최근 5개', async () => {
+    for (let i = 0; i < 8; i++) {
+      setNow(`2027-01-05 09:00:0${i}`)
+      await t.call(b, 'POST', '/api/my/devices', { token: `k${i}` })
+    }
+    expect(await t.val(`SELECT group_concat(token) FROM (SELECT token FROM device_tokens WHERE user_id = 4 ORDER BY token)`)).toBe('k3,k4,k5,k6,k7')
+    await t.db.prepare('DELETE FROM device_tokens').run()
+  })
+  test('S5 신청·입금했어요·취소를 반복해도 확인 전 5건에서 멈춤', async () => {
+    let made = 0
+    for (let i = 0; i < 8; i++) if (await claimCancel(a)) made++
+    expect(made).toBe(5)
+    expect(await t.val('SELECT count(*) FROM notifications WHERE user_id = 2')).toBe(10)
+    await t.call(staff, 'POST', `/api/admin/refunds/${await t.val('SELECT min(refund_id) FROM refunds')}/void`)
+    expect((await book(a)).status).toBe(201) // 직원이 처리하면 다시 신청 가능
+  })
+  test('S5 신청 횟수 제한은 사용자별로 적용', async () => {
+    const keys: string[] = []
+    t.env.LOGIN_LIMITER = { limit: async ({ key }) => { keys.push(key); return { success: !key.startsWith('order:') } } }
+    expect((await book(a)).status).toBe(429)
+    expect((await book(staff, { user_id: 3 })).status).toBe(201) // 직원 대리 예약은 제외
+    delete t.env.LOGIN_LIMITER
+    expect(keys).toEqual(['order:3'])
+  })
+  test('S6 IPv6는 앞 64비트로 묶음', () => {
+    expect(ipKey('2001:db8:1:2:3:4:5:6')).toBe('ip6:2001:db8:1:2')
+    expect(ipKey('2001:0DB8:1:2::9')).toBe('ip6:2001:db8:1:2')
+    expect(ipKey('2001:db8::1')).toBe('ip6:2001:db8:0:0')
+    expect(ipKey('::1')).toBe('ip6:0:0:0:0')
+    expect(ipKey('::ffff:1.2.3.4')).toBe('ip:1.2.3.4')
+    expect(ipKey('1.2.3.4')).toBe('ip:1.2.3.4')
+  })
+  test('S8 비정상 쪽 번호', async () => {
+    for (const p of ['1e999', '-1', 'abc', '1e300']) expect((await t.call(staff, 'GET', `/api/admin/orders?page=${p}`)).status).toBe(200)
   })
 })
 

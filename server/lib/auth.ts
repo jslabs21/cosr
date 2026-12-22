@@ -52,8 +52,19 @@ export function requireRole(...roles: Role[]): MiddlewareHandler<AppEnv> {
   }
 }
 
-/** 비밀번호 대입 공격 방지 */
-export async function limitLogin(c: Ctx, ...keys: string[]) {
+/** 접속 IP별 제한 키. IPv6는 한 사용자가 주소를 계속 바꿀 수 있어 앞 64비트로 묶는다 */
+export function ipKey(ip: string | undefined): string {
+  if (!ip?.includes(':')) return `ip:${ip}`
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)
+  if (v4) return `ip:${v4[1]}`
+  const [head, tail] = ip.split('::')
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : []
+  const all = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t]
+  return `ip6:${all.slice(0, 4).map((x) => parseInt(x, 16).toString(16)).join(':')}`
+}
+
+/** 반복 요청 제한: 비밀번호 대입, 대량 가입·신청 방지 */
+export async function limitTry(c: Ctx, ...keys: string[]) {
   for (const key of keys) {
     const r = await c.env.LOGIN_LIMITER?.limit({ key })
     if (r && !r.success) throw new ApiError(429, '시도가 너무 많습니다. 1분 뒤에 다시 시도해 주세요.')

@@ -43,7 +43,7 @@ export const yn = (b: Body, key: string, def: 'Y' | 'N' = 'Y') => (b[key] === un
 
 export function idParam(c: Ctx, name = 'id'): number {
   const n = Number(c.req.param(name))
-  if (!Number.isInteger(n) || n < 1) throw new ApiError(404, '대상을 찾을 수 없습니다.')
+  if (!Number.isSafeInteger(n) || n < 1) throw new ApiError(404, '대상을 찾을 수 없습니다.')
   return n
 }
 

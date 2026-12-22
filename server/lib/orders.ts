@@ -62,12 +62,14 @@ async function beforeOrder(env: Env, wait: (p: Promise<unknown>) => void) {
 
 /**
  * 신청 저장의 첫 문장. 고객의 미확정 신청이 한도면 0건이 들어가고, 뒤 문장도 changes() 조건으로 0건이 된다.
+ * "입금했어요" 뒤 취소해 입금 여부를 아직 모르는 환불대기도 센다 (신청·취소 반복으로 직원 알림을 계속 보내는 것 방지).
  * 건수 확인을 저장과 같은 트랜잭션에서 해야 동시 요청으로 한도를 넘지 못한다.
  */
 function insertOrder(db: D1Database, userId: number, type: string, p: ReturnType<typeof priceOf>, promoId: number | null, depositor: string, due: string, at: string, isStaff: boolean) {
   return db.prepare(`INSERT INTO orders (user_id, order_type, list_amount, discount_amount, promo_id, amount, depositor_name, due_at, created_at)
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-     WHERE ?10 OR (SELECT count(*) FROM orders WHERE user_id = ?1 AND status IN ('PENDING','CLAIMED')) < ?11`)
+     WHERE ?10 OR (SELECT count(*) FROM orders WHERE user_id = ?1 
+       AND (status IN ('PENDING','CLAIMED') OR (status = 'REFUND_WAIT' AND confirmed_at IS NULL))) < ?11`)
     .bind(userId, type, p.list, p.discount, promoId, p.amount, depositor, due, at, isStaff ? 1 : 0, MAX_UNPAID)
 }
 

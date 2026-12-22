@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { ApiError, type AppEnv, type Ctx } from '../env.ts'
-import { requireRole } from '../lib/auth.ts'
+import { limitTry, requireRole } from '../lib/auth.ts'
 import { encryptAccount } from '../lib/crypto.ts'
 import { all, getSettings, notiStaff, one, runChecked, waiter } from '../lib/db.ts'
 import { cancelOrder, createBooking, createPass, describe, expireOrders, findOrder, ORDER_SQL, refundable, type OrderRow } from '../lib/orders.ts'
@@ -14,7 +14,10 @@ customer.use('*', requireRole())
 /** 고객은 본인 이름으로, 직원은 고객을 골라 대신 신청 */
 async function orderFor(c: Ctx, b: Body): Promise<{ id: number; staff: boolean }> {
   const me = c.get('user')
-  if (me.role === 'CUSTOMER') return { id: me.user_id, staff: false }
+  if (me.role === 'CUSTOMER') {
+    await limitTry(c, `order:${me.user_id}`)
+    return { id: me.user_id, staff: false }
+  }
   const id = int(b, 'user_id', '고객', 1)
   if (!(await one(c.env.DB, `SELECT 1 FROM users WHERE user_id = ? AND role = 'CUSTOMER' AND status = 'ACTIVE'`, id))) throw new ApiError(404, '이용 중인 고객이 아닙니다.')
   return { id, staff: true }
@@ -79,6 +82,7 @@ customer.get('/orders/:id', async (c) => {
 /** "입금했어요": 자동취소를 멈추고 직원 확인을 기다린다 */
 customer.post('/orders/:id/claim', async (c) => {
   const o = await ownOrder(c)
+  await limitTry(c, `claim:${o.user_id}`)
   const at = now(), db = c.env.DB
   await runChecked(c, [
     db.prepare(`UPDATE orders SET status = 'CLAIMED', claimed_at = ?1 WHERE order_id = ?2 AND status = 'PENDING' AND due_at > ?1`).bind(at, o.order_id),
@@ -96,6 +100,7 @@ async function readAccount(c: Ctx, b: Body) {
 
 customer.post('/orders/:id/cancel', async (c) => {
   const o = await ownOrder(c)
+  await limitTry(c, `cancel:${o.user_id}`)
   const b = await readBody(c)
   const rule = cancelRule(o, Number((await getSettings(c.env.DB)).REFUND_LIMIT_HOURS))
   if (!rule.can) throw new ApiError(409, rule.note || '취소할 수 없는 상태입니다.')
@@ -131,8 +136,14 @@ customer.post('/notifications/read', async (c) => {
 /** 앱 푸시 토큰. 같은 기기에서 다른 계정으로 로그인하면 새 계정으로 옮긴다 */
 customer.post('/devices', async (c) => {
   const token = text(await readBody(c), 'token', '토큰', 500)
-  await c.env.DB.prepare(`INSERT INTO device_tokens (token, user_id, platform, updated_at) VALUES (?1, ?2, 'ANDROID', ?3)
-    ON CONFLICT (token) DO UPDATE SET user_id = ?2, updated_at = ?3`).bind(token, c.get('user').user_id, now()).run()
+  const id = c.get('user').user_id, db = c.env.DB
+  await db.batch([
+    db.prepare(`INSERT INTO device_tokens (token, user_id, platform, updated_at) VALUES (?1, ?2, 'ANDROID', ?3)
+      ON CONFLICT (token) DO UPDATE SET user_id = ?2, updated_at = ?3`).bind(token, id, now()),
+    // 계정당 최근 기기 5대만 유지. 방금 등록한 기기는 항상 남긴다
+    db.prepare(`DELETE FROM device_tokens WHERE user_id = ?1 AND token <> ?2 AND token NOT IN
+      (SELECT token FROM device_tokens WHERE user_id = ?1 AND token <> ?2 ORDER BY updated_at DESC, rowid DESC LIMIT 4)`).bind(id, token),
+  ])
   return c.json({ ok: true })
 })
 customer.delete('/devices', async (c) => {
