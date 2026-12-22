@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { ApiError, type AppEnv, type Ctx } from '../env.ts'
 import { ipKey } from '../lib/auth.ts'
 import { alertMin, BATTERY_OK } from '../lib/bankdevice.ts'
-import { parseNoti } from '../lib/bankparse.ts'
+import { isBankApp, parseNoti } from '../lib/bankparse.ts'
 import { sha256 } from '../lib/crypto.ts'
 import { getSettings, one, waiter } from '../lib/db.ts'
 import { CAPTURED, matchDeposit } from '../lib/deposits.ts'
@@ -43,7 +43,8 @@ bankpush.post('/ingest', async (c) => {
   const posted = dateTime(b, 'posted_at', '알림')
   const dedup = sha256(key) // 키에 알림 문구가 섞여 있어도 원문을 지운 뒤 남지 않도록 해시로 저장
   const mode = (await getSettings(db)).BANK_PUSH_MODE ?? 'OFF'
-  if (mode === 'OFF') return c.json({ ok: true, saved: false, duplicate: false })
+  // 은행 앱이 아니면 원문을 남기지 않는다. 200으로 답해 앱이 대기열에서 지우게 한다
+  if (mode === 'OFF' || !isBankApp(pkg)) return c.json({ ok: true, saved: false, duplicate: false })
 
   let p = null
   try { p = parseNoti(pkg, raw) } catch (e) { console.error('알림 읽기 오류', pkg, e instanceof Error ? e.name : '') }
@@ -68,7 +69,7 @@ bankpush.post('/heartbeat', async (c) => {
   const selftest = b.selftest_ok_at ? dateTime(b, 'selftest_ok_at', '자가 점검') : null
   const battery = num('battery', '배터리', 100), charging = flag('charging'), listener = flag('listener')
   await db.prepare(`UPDATE bank_devices SET
-      resumed_at = CASE WHEN COALESCE(last_beat_at, created_at) < ?2 THEN ?1 ELSE resumed_at END,
+      resumed_at = CASE WHEN COALESCE(last_beat_at, created_at) < ?2 OR (listener_yn = 'N' AND ?5 = 'Y') THEN ?1 ELSE resumed_at END,
       last_beat_at = ?1, battery = ?3, charging_yn = ?4, listener_yn = ?5, selftest_ok_at = COALESCE(?6, selftest_ok_at), queue_cnt = ?7, bank_noti_cnt = ?8, app_ver = ?9,
       alerted_at = CASE WHEN ?5 = 'N' THEN alerted_at END,
       battery_alerted_at = CASE WHEN ?4 = 'Y' OR ?3 >= ${BATTERY_OK} THEN NULL ELSE battery_alerted_at END

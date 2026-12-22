@@ -44,7 +44,7 @@ async function act(path: string, body: unknown, okText: string) {
 async function link() {
   const o = order.value, d = cur.value, same = d.amount === o.amount
   const what = waiting.value && o.res_status !== 'CANCELLED' ? '예약을 확정합니다.' : dead.value ? `${won(amount.value)}을 환불 대기로 등록합니다.` : '입금만 기록하고 예약은 바꾸지 않습니다.'
-  const warn = same ? '' : `\n입금액(${d.amount ? won(d.amount) : '읽지 못함'})과 신청 금액(${won(o.amount)})이 다릅니다. 원문과 통장을 확인했나요?`
+  const warn = same ? '' : `\n입금액(${d.amount ? won(d.amount) : '읽지 못함'})과 신청 금액(${won(o.amount)})이 다릅니다. 통장에서 입금을 확인했나요?`
   if (!(await ask('이 신청에 연결할까요?', `${o.user_name}, ${won(o.amount)}, ${o.space_name}\n${what}${warn}`, '연결', !same))) return
   await act('link', { order_id: o.order_id, amount_ok: !same, refund_amount: dead.value ? amount.value : undefined, note: note.value }, '연결했습니다.')
 }
@@ -67,7 +67,7 @@ const ignore = async () => { if (await ask('이 입금을 무시할까요?', '�
         <dt>알림일시</dt><dd class="num">{{ ymdhm(cur.posted_at) }} <span class="sub">{{ cur.device_name }}</span></dd>
         <dt>입금자명</dt><dd>{{ cur.depositor_name ?? '-' }}</dd>
         <dt>금액</dt><dd class="num"><b>{{ won(cur.amount) }}</b></dd>
-        <dt>원문</dt><dd class="raw">{{ cur.raw_text ?? '보관 기간(90일)이 지나 삭제됨' }}</dd>
+        <dt>원문</dt><dd class="raw">{{ cur.raw_text ?? (cur.has_raw ? '최종관리자만 볼 수 있음' : '보관 기간(90일)이 지나 삭제됨') }}</dd>
         <dt>사유·메모</dt><dd>{{ cur.note ?? '-' }}</dd>
         <template v-if="cur.order_id"><dt>연결된 신청</dt><dd>{{ cur.order_id }} {{ cur.user_name }} (입금자명 {{ cur.order_depositor }})</dd></template>
         <template v-if="cur.handled_at"><dt>처리</dt><dd class="num">{{ ymdhm(cur.handled_at) }} {{ cur.handler ?? '자동' }}</dd></template>

@@ -17,6 +17,7 @@ beforeAll(async () => {
     const m = /^(입금|출금) ([\d,]+)원 (.+?)(?: 잔액.*)?$/.exec(raw)
     return m ? { direction: m[1] === '입금' ? 'IN' : 'OUT', amount: Number(m[2].replaceAll(',', '')), name: m[3], trxAt: null } : null
   }
+  BANK_PARSERS['new.bank'] = null // 문구만 모으는 은행
   t = await setup()
   ;[a, b, staff, admin] = await Promise.all(['a@t.co', 'b@t.co', 'staff@t.co', 'admin@t.co'].map(t.login))
   await t.db.prepare(`UPDATE user_sessions SET expires_at = '2099-01-01 00:00:00'`).run()
@@ -181,6 +182,40 @@ describe('자동 확정', () => {
     expect((await order(id)).status).toBe('PENDING')
     expect((await last()).match_status).toBe('UNMATCHED')
   })
+  test('B1 다른 기기나 재발급한 토큰으로 같은 알림이 와도 한 번만', async () => {
+    const x = await book(a)
+    await pay('입금 6,000원 홍길동 잔액 1')
+    const p2 = await addPhone('공기계2'), y = await book(a, { start_hour: 14 })
+    expect((await dpush('ingest', noti('입금 6,000원 홍길동 잔액 1'), p2, 'phone-0002')).status).toBe(200)
+    expect([(await order(x)).status, (await order(y)).status]).toEqual(['PAID', 'PENDING'])
+    expect((await last()).match_status).toBe('UNMATCHED')
+  })
+  test('B2 다른 고객의 취소된 신청과 이름·금액이 같으면 추천, 같은 고객의 재신청은 확정', async () => {
+    const old = await book(a)
+    await t.call(a, 'POST', `/api/my/orders/${old}/cancel`, { expect_refund: false })
+    const other = await book(b)
+    await pay('입금 6,000원 홍길동')
+    expect((await order(other)).status).toBe('PENDING')
+    expect(await last()).toMatchObject({ match_status: 'SUGGEST', suggest_order_id: other })
+    await t.call(b, 'POST', `/api/my/orders/${other}/cancel`, { expect_refund: false })
+    await t.db.prepare('DELETE FROM bank_deposits').run()
+    await t.db.prepare('UPDATE orders SET depositor_name = ? WHERE order_id = ?').bind('다른이름', other).run()
+    const again = await book(a)
+    await pay('입금 6,000원 홍길동 잔액 1')
+    expect((await order(again)).status).toBe('PAID')
+  })
+  test('B3 등록하지 않은 앱의 알림은 저장하지 않음', async () => {
+    for (const package_name of ['com.example.talk', 'constructor', '__proto__']) expect(await pay('엄마: 내일 만나', { package_name })).toEqual({ status: 200, body: { ok: true, saved: false, duplicate: false } })
+    expect(await deps()).toHaveLength(0)
+  })
+  test('B4 입금자명에 금액 문구를 넣어도 확정하지 않음', async () => {
+    const id = await book(a, { hours: 1 }), big = await book(b, { start_hour: 14, depositor_name: '홍길동' })
+    for (const n of ['입금 6,000원 홍길동', '홍길동 6,000원', '홍길동\n입금 6,000원 홍길동']) await pay(`입금 1원 ${n}`)
+    for (const d of await deps()) expect(d).toMatchObject({ direction: 'UNKNOWN', match_status: 'NEW', amount: null })
+    expect([(await order(id)).status, (await order(big)).status]).toEqual(['PENDING', 'PENDING'])
+    // 누구나 문구를 보낼 수 있는 문자·메신저 앱은 등록 금지
+    expect(Object.keys(BANK_PARSERS).filter((k) => /messag|mms|sms|talk|telegram|whatsapp|line\.android/i.test(k))).toEqual([])
+  })
   test('신청보다 1시간 넘게 앞선 입금은 쓰지 않음', async () => {
     const id = await book(a)
     await pay('입금 6,000원 홍길동', { posted_at: '2027-01-05 07:29:00' })
@@ -188,13 +223,13 @@ describe('자동 확정', () => {
     await pay('입금 6,000원 홍길동 잔액 1', { posted_at: '2027-01-05 07:31:00' })
     expect((await order(id)).status).toBe('PAID')
   })
-  test('출금은 무시, 모르는 문구와 모르는 앱은 저장만', async () => {
+  test('출금은 무시, 모르는 문구와 규칙이 없는 은행은 저장만', async () => {
     const id = await book(a)
     await pay('출금 6,000원 홍길동')
     expect(await last()).toMatchObject({ direction: 'OUT', match_status: 'IGNORED' })
     expect((await link((await last()).deposit_id, { order_id: id })).status).toBe(409)
     await pay('[광고] 6,000원 홍길동')
-    await pay('입금 6,000원 홍길동', { package_name: 'constructor' })
+    await pay('입금 6,000원 홍길동', { package_name: 'new.bank' })
     for (const d of (await deps()).slice(1)) expect(d).toMatchObject({ direction: 'UNKNOWN', match_status: 'NEW', amount: null })
     await cron()
     expect((await order(id)).status).toBe('PENDING')
@@ -245,6 +280,13 @@ describe('자동 확정', () => {
 })
 
 describe('직원 처리', () => {
+  test('B5 원문은 최종관리자만', async () => {
+    await pay('입금 7,000원 김철수 잔액 123,456')
+    const s = (await t.call(staff, 'GET', '/api/admin/bank-deposits')).body, m = (await t.call(admin, 'GET', '/api/admin/bank-deposits')).body
+    expect(JSON.stringify(s)).not.toContain('123,456')
+    expect(s.list[0]).toMatchObject({ raw_text: null, has_raw: 1, amount: 7000 })
+    expect([m.list[0].raw_text, m.total]).toEqual(['입금 7,000원 김철수 잔액 123,456', 1])
+  })
   test('연결하면 확정, 이미 쓴 입금과 연결된 주문은 거부', async () => {
     const x = await book(a), y = await book(b, { start_hour: 14 })
     await pay('입금 6,000원 홍길동'); await pay('입금 6,000원 홍길동 잔액 1')
@@ -322,6 +364,17 @@ describe('끊긴 동안 자동취소 멈춤', () => {
     await beat(); setNow('2027-01-05 09:49:00'); await beat(); await cron()
     expect(await st(id)).toBe('PENDING')
     setNow('2027-01-05 09:50:00'); await cron()
+    expect(await st(id)).toBe('EXPIRED')
+  })
+  test('B6 신호는 오는데 알림 받기가 꺼져 있어도 멈추고, 켜지면 10분 뒤 취소', async () => {
+    const id = await book(a)
+    for (const m of ['08:55', '09:20', '09:31']) { setNow(`2027-01-05 ${m}:00`); await beat({ listener: false }) }
+    await cron()
+    expect(await st(id)).toBe('PENDING')
+    setNow('2027-01-05 09:35:00'); await beat()
+    setNow('2027-01-05 09:44:00'); await beat(); await cron()
+    expect(await st(id)).toBe('PENDING')
+    setNow('2027-01-05 09:45:00'); await cron()
     expect(await st(id)).toBe('EXPIRED')
   })
   test('다시 연결되어 밀린 알림이 오면 확정', async () => {

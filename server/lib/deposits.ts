@@ -35,6 +35,8 @@ export function decide(name: string | null, sameAmount: OrderRow[]): Decision {
   const exact = n.length < 2 ? [] : sameAmount.filter((o) => normName(o.depositor_name) === n)
   // 직원이 먼저 확인한 주문도 함께 센다. 늦게 온 알림으로 같은 사람의 다른 신청을 확정하면 안 된다
   const live = exact.filter((o) => isWaiting(o) || o.confirmed_at)
+  // 다른 고객의 취소된 신청도 이름·금액이 같으면 그쪽에 늦게 들어온 입금일 수 있다. 같은 고객의 재신청은 그대로 확정
+  if (live.length === 1 && exact.some((o) => o.user_id !== live[0].user_id)) return { kind: 'SUGGEST', order: live[0], note: '다른 고객의 취소된 신청과 금액·이름이 같음. 누구의 입금인지 확인' }
   if (live.length === 1) {
     return isWaiting(live[0]) ? { kind: 'CONFIRM', order: live[0], note: '금액과 이름이 같음' } : { kind: 'LINK', order: live[0], note: '직원이 먼저 확인한 신청' }
   }
@@ -76,9 +78,9 @@ export async function matchDeposit(env: Env, wait: Wait, id: number): Promise<vo
       AND ((o.confirmed_at IS NOT NULL AND o.confirm_method = 'STAFF' AND o.confirmed_at >= ?3)
         OR (o.confirmed_at IS NULL AND (o.status IN ('PENDING','CLAIMED') OR o.created_at >= ?4)))`,
       d.amount, addMinutes(d.posted_at, EARLY_MIN), addMinutes(d.posted_at, -CLOCK_MIN), addMinutes(d.posted_at, -DEAD_MIN))
-    // 앱이 같은 알림을 다른 키로 다시 보낸 경우. 같은 입금으로 다른 신청을 확정하지 않는다
-    const again = await one(db, `SELECT 1 FROM bank_deposits WHERE device_id = ? AND raw_text = ? AND deposit_id < ? AND posted_at >= ? LIMIT 1`,
-      d.device_id, d.raw_text, id, addMinutes(d.posted_at, -1440))
+    // 같은 알림이 다른 키로 다시 온 경우(공기계 2대, 토큰 재발급 뒤 재전송 포함). 같은 입금으로 다른 신청을 확정하지 않는다
+    const again = await one(db, `SELECT 1 FROM bank_deposits WHERE raw_text = ? AND deposit_id < ? AND posted_at >= ? LIMIT 1`,
+      d.raw_text, id, addMinutes(d.posted_at, -1440))
     let r: Decision = again ? { kind: 'UNMATCHED', note: '같은 내용의 알림이 먼저 들어옴. 중복인지 확인' } : decide(d.depositor_name, orders)
     if (r.kind === 'CONFIRM' && mode === 'SHADOW') r = { ...r, kind: 'SUGGEST', note: '자동 확정 대상(맞추기만 하는 중)' }
 

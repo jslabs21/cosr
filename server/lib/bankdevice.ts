@@ -12,14 +12,15 @@ export const alertMin = (s: Record<string, string>) => Number(s.BANK_PUSH_ALERT_
 const BEAT = 'COALESCE(d.last_beat_at, d.created_at)'
 
 /**
- * 자동취소를 멈출지. LIVE인데 사용 중인 기기가 모두 끊겨 있으면(다시 연결된 지 10분 이내 포함) 멈춘다.
+ * 자동취소를 멈출지. LIVE인데 사용 중인 기기가 모두 입금 알림을 못 받는 상태면 멈춘다.
+ * 못 받는 상태: 신호가 끊김, 알림 받기가 꺼짐, 복구된 지 10분 이내.
  * 정상인 기기가 하나라도 있거나 등록된 기기가 없으면 멈추지 않는다.
  */
 export async function holdCancel(db: D1Database, at: string): Promise<boolean> {
   const s = await getSettings(db)
   if (s.BANK_PUSH_MODE !== 'LIVE' || s.BANK_PUSH_HOLD_CANCEL !== 'Y') return false
   const r = await one<{ n: number; ok: number }>(db, `SELECT count(*) AS n,
-      COALESCE(sum(${BEAT} >= ?1 AND (d.resumed_at IS NULL OR d.resumed_at <= ?2)), 0) AS ok
+      COALESCE(sum(${BEAT} >= ?1 AND COALESCE(d.listener_yn, 'Y') = 'Y' AND (d.resumed_at IS NULL OR d.resumed_at <= ?2)), 0) AS ok
     FROM bank_devices d WHERE d.status = 'ACTIVE'`, addMinutes(at, -alertMin(s)), addMinutes(at, -RESUME_GRACE_MIN))
   return r!.n > 0 && r!.ok === 0
 }

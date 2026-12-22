@@ -22,12 +22,13 @@ const STATES: Record<string, string> = {
   NEW: `d.match_status = 'NEW'`,
   IGNORED: `d.match_status = 'IGNORED'`,
 }
-bankAdmin.get('/bank-deposits', async (c) => paged(c, `SELECT d.deposit_id, d.raw_text, d.posted_at, d.direction, d.amount, d.depositor_name, d.match_status,
+// 원문에는 통장 잔액이 있을 수 있어 최종관리자에게만 보낸다
+bankAdmin.get('/bank-deposits', async (c) => paged(c, `SELECT d.deposit_id, CASE WHEN ? = 'ADMIN' THEN d.raw_text END AS raw_text, d.raw_text IS NOT NULL AS has_raw, d.posted_at, d.direction, d.amount, d.depositor_name, d.match_status,
     d.order_id, d.suggest_order_id, d.note, d.handled_at, d.created_at, v.name AS device_name, h.name AS handler, u.name AS user_name, o.depositor_name AS order_depositor
   FROM bank_deposits d JOIN bank_devices v ON v.device_id = d.device_id
   LEFT JOIN orders o ON o.order_id = COALESCE(d.order_id, d.suggest_order_id) LEFT JOIN users u ON u.user_id = o.user_id
   LEFT JOIN users h ON h.user_id = d.handled_by
-  WHERE ${STATES[c.req.query('state') ?? ''] ?? '1 = 1'} ORDER BY d.deposit_id DESC`))
+  WHERE ${STATES[c.req.query('state') ?? ''] ?? '1 = 1'} ORDER BY d.deposit_id DESC`, c.get('user').role))
 
 async function theDeposit(c: Ctx): Promise<Deposit> {
   const d = await one<Deposit>(c.env.DB, 'SELECT * FROM bank_deposits WHERE deposit_id = ?', idParam(c))
