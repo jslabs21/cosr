@@ -3,14 +3,15 @@ import { computed, ref, watch } from 'vue'
 import AdminOrder from '../../components/AdminOrder.vue'
 import { api } from '../../lib/api'
 import { addDays, todayKst, WEEK, weekday, ymd } from '../../lib/format'
-import { attempt } from '../../lib/ui'
+import { attempt, latestOnly } from '../../lib/ui'
 // 월 달력 + 선택한 날의 회의실별 시간표
 const today = todayKst()
 const month = ref(today.slice(0, 7)), day = ref(today), pick = ref(0)
 const data = ref<{ bookings: any[]; closures: any[] }>({ bookings: [], closures: [] })
 const rooms = ref<any[]>([])
 const days = computed(() => { const first = `${month.value}-01`, s = addDays(first, -weekday(first)); return Array.from({ length: 42 }, (_, i) => addDays(s, i)) })
-const load = () => attempt(async () => { data.value = await api.get('/admin/calendar', { from: days.value[0], to: days.value[41] }) })
+const latest = latestOnly()
+const load = () => latest(() => api.get('/admin/calendar', { from: days.value[0], to: days.value[41] }), (r) => { data.value = r })
 watch(month, load)
 void load()
 void attempt(async () => { rooms.value = (await api.get('/admin/spaces')).list.filter((s: any) => s.space_type === 'ROOM' && s.use_yn === 'Y') })

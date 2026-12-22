@@ -6,11 +6,12 @@ import Photo from '../components/Photo.vue'
 import Price from '../components/Price.vue'
 import { api } from '../lib/api'
 import { todayKst } from '../lib/format'
-import { attempt } from '../lib/ui'
+import { latestOnly } from '../lib/ui'
 const route = useRoute(), router = useRouter()
 const date = ref(String(route.query.date ?? todayKst()))
 const list = ref<any[]>(), promo = ref<any>()
-const load = () => attempt(async () => { const r = await api.get('/rooms', { date: date.value }); list.value = r.list; promo.value = r.promo })
+const latest = latestOnly()
+const load = () => latest(() => api.get('/rooms', { date: date.value }), (r) => { list.value = r.list; promo.value = r.promo })
 watch(date, () => { void router.replace({ query: { date: date.value } }); void load() })
 void load()
 </script>

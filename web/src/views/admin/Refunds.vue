@@ -7,17 +7,18 @@ import Pager from '../../components/Pager.vue'
 import { api } from '../../lib/api'
 import { period, won, ymdhm } from '../../lib/format'
 import { useList } from '../../lib/list'
-import { ask, attempt } from '../../lib/ui'
+import { ask, attempt, latestOnly } from '../../lib/ui'
 const query = ref({ status: 'WAIT' })
 const { rows, total, size, page, loading, load } = useList('/admin/refunds', query)
 const cur = ref<any>(null), acc = ref<any>(null), edit = ref(false), busy = ref(false)
 const form = ref({ bank_name: '', account_no: '', holder_name: '' })
+const latest = latestOnly() // 늦게 온 다른 건의 계좌가 보이면 잘못 송금할 수 있다
 async function open(r: any) {
   cur.value = r
   acc.value = null
   edit.value = false
   form.value = { bank_name: '', account_no: '', holder_name: '' }
-  if (r.refund_status === 'WAIT' && r.has_account) await attempt(async () => { acc.value = await api.get(`/admin/refunds/${r.refund_id}/account`) })
+  if (r.refund_status === 'WAIT' && r.has_account) await latest(() => api.get(`/admin/refunds/${r.refund_id}/account`), (a) => { if (cur.value?.refund_id === r.refund_id) acc.value = a })
 }
 async function act(path: string, okText: string) {
   busy.value = true

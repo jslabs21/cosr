@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { ApiError, type AppEnv } from '../env.ts'
-import { activePromo, all, priceOf } from '../lib/db.ts'
-import { dayHours, dayPassOk, findSpace, MAX_AHEAD_DAYS, type Space } from '../lib/orders.ts'
+import { activePromo, all, getSettings, priceOf } from '../lib/db.ts'
+import { dayHours, dayPassOk, findSpace, MAX_AHEAD_DAYS, openHours, type Space } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, passEndDate, today } from '../lib/time.ts'
 import { idParam } from '../lib/validate.ts'
 
@@ -40,9 +40,10 @@ pub.get('/rooms/:id', async (c) => {
   const db = c.env.DB, date = pickDate(c.req.query('date'))
   const s = await findSpace(db, idParam(c), 'ROOM')
   if (!s) throw new ApiError(404, '회의실을 찾을 수 없습니다.')
-  const [states, promo] = await Promise.all([dayHours(db, s.space_id, date), activePromo(db, today())])
-  const hours = states.map((state, hour) => ({ hour, state, day_ok: dayPassOk(s, hour) }))
-  return c.json({ date, promo, room: roomView(s, promo), hours })
+  const [states, promo, settings] = await Promise.all([dayHours(db, s.space_id, date), activePromo(db, today()), getSettings(db)])
+  const { close } = openHours(settings)
+  const hours = states.map((state, hour) => ({ hour, state, day_ok: dayPassOk(s, hour, close) }))
+  return c.json({ date, promo, room: roomView(s, promo), hours, refund_limit_hours: Number(settings.REFUND_LIMIT_HOURS) })
 })
 
 /** 월 이용권 좌석. 시작일과 개월수로 빈 좌석인지 함께 알려 준다 */

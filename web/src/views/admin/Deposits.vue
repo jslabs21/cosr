@@ -18,7 +18,7 @@ const { rows, total, size, page, loading, load } = useList('/admin/orders', quer
     <p class="sub">{{ query.status === 'CLAIMED' ? '고객이 "입금했어요"를 누른 신청입니다. 자동 취소되지 않으니 통장을 보고 처리해 주세요.' : '아직 알림이 없는 신청입니다. 입금기한이 지나면 자동 취소됩니다.' }}</p>
     <DataGrid clickable :rows="rows" :loading="loading" :cols="[{ key: 'at', name: query.status === 'CLAIMED' ? '요청일시' : '입금기한' }, { key: 'depositor_name', name: '입금자명' }, { key: 'amount', name: '금액', align: 'right' }, { key: 'user_name', name: '고객' }, { key: 'space_name', name: '공간' }, { key: 'period', name: '이용' }]" @pick="(r) => (pick = r.order_id)">
       <template #at="{ row }"><span class="num">{{ ymdhm(query.status === 'CLAIMED' ? row.claimed_at : row.due_at) }}</span></template>
-      <template #depositor_name="{ row }"><b>{{ row.depositor_name }}</b></template>
+      <template #depositor_name="{ row }"><b>{{ row.depositor_name }}</b> <span v-if="row.res_status === 'CANCELLED'" class="badge amber">취소됨</span></template>
       <template #amount="{ row }"><b>{{ won(row.amount) }}</b></template>
       <template #period="{ row }"><span class="num">{{ period(row as any) }}</span></template>
     </DataGrid>

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Modal from './components/Modal.vue'
 import { useAuth } from './lib/auth'
-import { ui } from './lib/ui'
+import { attempt, ui } from './lib/ui'
 
 const auth = useAuth(), route = useRoute(), router = useRouter()
 const open = ref(false)
@@ -22,7 +22,7 @@ const adminMenu = computed(() => [
 // 알림 문구를 popover로 띄워야 열려 있는 창(dialog) 위에 보인다
 const toastEl = ref<HTMLElement>()
 watch(() => ui.toast, (t) => { toastEl.value?.hidePopover(); if (t) toastEl.value?.showPopover() }, { flush: 'post' })
-async function logout() { await auth.logout(); await router.push('/login') }
+async function logout() { if (await attempt(() => auth.logout())) await router.push('/login') }
 </script>
 
 <template>

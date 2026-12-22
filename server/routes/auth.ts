@@ -49,7 +49,7 @@ auth.put('/me', async (c) => {
   return c.json({ ok: true })
 })
 
-/** 비밀번호 변경. 다른 기기의 로그인은 모두 해제한다 */
+/** 비밀번호 변경. 다른 기기의 로그인과 푸시를 모두 해제한다. 지금 쓰는 앱은 변경 뒤 토큰을 다시 등록한다 */
 auth.put('/me/password', async (c) => {
   const u = await currentUser(c)
   if (!u) throw new ApiError(401, '로그인이 필요합니다.')
@@ -62,6 +62,7 @@ auth.put('/me/password', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'N' WHERE user_id = ?`).bind(await hashPassword(next), u.user_id),
     c.env.DB.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?').bind(u.user_id, c.get('tokenHash')),
+    c.env.DB.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(u.user_id),
   ])
   return c.json({ ok: true })
 })

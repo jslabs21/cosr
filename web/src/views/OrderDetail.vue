@@ -51,7 +51,7 @@ const copy = () => navigator.clipboard.writeText(d.value.bank.account).then(() =
       <button class="btn main wide" :disabled="busy" @click="claim">입금했어요</button>
       <p class="sub small">기한 안에 "입금했어요"를 누르지 않으면 자동으로 취소됩니다.</p>
     </section>
-    <p v-else-if="d.order.status === 'CLAIMED'" class="warn">직원이 입금을 확인하고 있습니다. 확인되면 알림으로 알려 드립니다. 자동으로 취소되지 않습니다.</p>
+    <p v-else-if="d.order.status === 'CLAIMED' && d.order.res_status !== 'CANCELLED'" class="warn">직원이 입금을 확인하고 있습니다. 확인되면 알림으로 알려 드립니다. 자동으로 취소되지 않습니다.</p>
     <p v-else-if="d.order.status === 'EXPIRED'" class="warn">입금기한이 지나 자동 취소되었습니다. 이미 입금하셨다면 직원에게 문의해 주세요.</p>
     <section v-else-if="d.order.status === 'REFUND_WAIT'" class="card stack">
       <h2>환불 대기</h2>

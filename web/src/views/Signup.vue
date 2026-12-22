@@ -3,6 +3,7 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../lib/auth'
 import { attempt, toast } from '../lib/ui'
+import { safeNext } from '../router'
 const auth = useAuth(), router = useRouter(), route = useRoute()
 const f = reactive({ email: '', password: '', name: '', phone: '' })
 const again = ref(''), busy = ref(false)
@@ -10,8 +11,7 @@ async function submit() {
   if (f.password !== again.value) return toast('비밀번호가 서로 다릅니다.', true)
   busy.value = true
   if (await attempt(() => auth.enter('/signup', f), '가입되었습니다.')) {
-    const next = String(route.query.next ?? '')
-    await router.replace(/^\/(?![/\\])/.test(next) ? next : '/')
+    await router.replace(safeNext(route.query.next) ?? '/')
   }
   busy.value = false
 }

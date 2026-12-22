@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuth } from './lib/auth'
+import { attempt } from './lib/ui'
 
 type Need = 'login' | 'staff' | 'admin'
 declare module 'vue-router' { interface RouteMeta { need?: Need; title?: string } }
@@ -42,15 +43,19 @@ export const router = createRouter({
   ],
 })
 
+/** 로그인 뒤 돌아갈 주소. 다른 사이트로 보내는 주소(//evil.com)는 무시 */
+export const safeNext = (v: unknown) => (typeof v === 'string' && /^\/(?![/\\])/.test(v) ? v : null)
+
 // 화면 접근 제한은 편의용이고, 실제 권한은 서버가 다시 검사한다
 router.beforeEach(async (to) => {
   const auth = useAuth()
-  if (!auth.loaded) await auth.load().catch(() => { auth.loaded = true })
+  // 실패하면 loaded가 false로 남아 다음 이동 때 다시 조회한다
+  if (!auth.loaded) await attempt(() => auth.load())
   const u = auth.user
   if (u?.must_change_pw === 'Y' && to.path !== '/me') return '/me'
   if (to.meta.need && !u) return { path: '/login', query: { next: to.fullPath } }
   if (to.meta.need === 'staff' && !auth.isStaff) return '/'
   if (to.meta.need === 'admin' && !auth.isAdmin) return auth.isStaff ? '/admin' : '/'
-  if (u && (to.path === '/login' || to.path === '/signup')) return auth.isStaff ? '/admin' : '/'
+  if (u && (to.path === '/login' || to.path === '/signup')) return safeNext(to.query.next) ?? (auth.isStaff ? '/admin' : '/')
 })
 router.afterEach((to) => { document.title = `${to.meta.title ?? '공유오피스'} | 공유오피스 예약` })

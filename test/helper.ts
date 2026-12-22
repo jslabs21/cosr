@@ -18,7 +18,6 @@ export async function setup() {
     db.prepare(`INSERT INTO users (user_id, email, password_hash, name, phone, role) VALUES (?, ?, ?, ?, '01000000000', ?)`).bind(id, mail, pw, name, role)
   await db.batch([
     user(1, 'admin@t.co', '관리자', 'ADMIN'), user(2, 'staff@t.co', '직원', 'STAFF'), user(3, 'a@t.co', '고객A', 'CUSTOMER'), user(4, 'b@t.co', '고객B', 'CUSTOMER'),
-    db.prepare(`INSERT INTO branches (branch_id, name) VALUES (1, '1호점')`),
     db.prepare(`INSERT INTO seat_grades (grade_id, name) VALUES (1, '일반석'), (2, '개인실')`),
     db.prepare(`INSERT INTO spaces (space_id, branch_id, space_type, name, capacity, hourly_price, day_price, grade_id) VALUES
       (1, 1, 'ROOM', '회의실A', 4, 3000, 30000, NULL), (2, 1, 'ROOM', '회의실B', 4, 3000, 30000, NULL), (3, 1, 'SEAT', '좌석1', 1, NULL, NULL, 1), (4, 1, 'SEAT', '개인실1', 2, NULL, NULL, 2)`),

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { api, saveToken } from './api'
+import { api, isApp, saveToken } from './api'
 import { startPush, stopPush } from './push'
 
 export interface User { user_id: number; email: string; name: string; phone: string; role: 'ADMIN' | 'STAFF' | 'CUSTOMER'; must_change_pw: 'Y' | 'N' }
@@ -23,7 +23,9 @@ export const useAuth = defineStore('auth', () => {
   }
   async function logout() {
     await stopPush()
-    await api.post('/logout').catch(() => {})
+    // 웹은 서버가 쿠키를 지워야 로그아웃되므로 실패하면 로그인 상태를 유지하고 오류를 알린다.
+    // 앱은 저장된 토큰을 지우면 되므로 통신이 안 돼도 로그아웃한다.
+    await api.post('/logout').catch((e) => { if (!isApp) throw e })
     clear()
   }
   function clear() { saveToken(); user.value = null; unread.value = 0 }

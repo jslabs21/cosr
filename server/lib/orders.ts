@@ -19,7 +19,7 @@ export interface OrderRow {
 
 export type HourState = 'FREE' | 'BOOKED' | 'CLOSED' | 'PAST'
 
-const openHours = (s: Record<string, string>) => ({
+export const openHours = (s: Record<string, string>) => ({
   open: parseInt(s.OPEN_TIME ?? '0', 10), close: parseInt(s.CLOSE_TIME ?? '24', 10),
 })
 
@@ -47,38 +47,46 @@ export async function dayHours(db: D1Database, spaceId: number, date: string): P
 }
 
 /**
- * 1일권을 팔 수 있는 시작 시각인지. 자정까지 시간제로 쓰는 값이 1일권보다 싸면 숨긴다.
- * 1시간 3,000원·1일권 30,000원이면 15시부터 숨겨진다.
+ * 1일권을 팔 수 있는 시작 시각인지. 운영 종료까지 시간제로 쓰는 값이 1일권보다 싸면 숨긴다.
+ * 1시간 3,000원·1일권 30,000원, 24시 종료면 15시부터 숨겨진다.
  */
-export const dayPassOk = (s: Pick<Space, 'hourly_price' | 'day_price'>, startHour: number) =>
-  s.day_price !== null && (s.hourly_price ?? 0) * (24 - startHour) >= s.day_price
+export const dayPassOk = (s: Pick<Space, 'hourly_price' | 'day_price'>, startHour: number, close: number) =>
+  s.day_price !== null && startHour < close && (s.hourly_price ?? 0) * (close - startHour) >= s.day_price
 
-async function beforeOrder(env: Env, wait: (p: Promise<unknown>) => void, userId: number, isStaff: boolean) {
+async function beforeOrder(env: Env, wait: (p: Promise<unknown>) => void) {
   await expireOrders(env, wait)
   const settings = await getSettings(env.DB)
   if (!settings.BANK_ACCOUNT) throw new ApiError(409, '입금 계좌가 아직 등록되지 않아 신청할 수 없습니다.')
-  if (!isStaff) {
-    const r = await one<{ n: number }>(env.DB, `SELECT count(*) n FROM orders WHERE user_id = ? AND status IN ('PENDING','CLAIMED')`, userId)
-    if (r!.n >= MAX_UNPAID) throw new ApiError(409, `입금 확인 전인 신청은 ${MAX_UNPAID}건까지 가능합니다.`)
-  }
   return settings
 }
 
-function insertOrder(db: D1Database, userId: number, type: string, p: ReturnType<typeof priceOf>, promoId: number | null, depositor: string, due: string, at: string) {
+/**
+ * 신청 저장의 첫 문장. 고객의 미확정 신청이 한도면 0건이 들어가고, 뒤 문장도 changes() 조건으로 0건이 된다.
+ * 건수 확인을 저장과 같은 트랜잭션에서 해야 동시 요청으로 한도를 넘지 못한다.
+ */
+function insertOrder(db: D1Database, userId: number, type: string, p: ReturnType<typeof priceOf>, promoId: number | null, depositor: string, due: string, at: string, isStaff: boolean) {
   return db.prepare(`INSERT INTO orders (user_id, order_type, list_amount, discount_amount, promo_id, amount, depositor_name, due_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(userId, type, p.list, p.discount, promoId, p.amount, depositor, due, at)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+     WHERE ?10 OR (SELECT count(*) FROM orders WHERE user_id = ?1 AND status IN ('PENDING','CLAIMED')) < ?11`)
+    .bind(userId, type, p.list, p.discount, promoId, p.amount, depositor, due, at, isStaff ? 1 : 0, MAX_UNPAID)
+}
+
+/** 저장된 주문 번호. 한도에 걸려 저장되지 않았으면 오류 */
+function savedOrderId(res: D1Result[]): number {
+  if (!res[0].meta.changes) throw new ApiError(409, `입금 확인 전인 신청은 ${MAX_UNPAID}건까지 가능합니다.`)
+  return res[0].meta.last_row_id
 }
 
 export interface BookingInput { spaceId: number; date: string; startHour: number; hours: number; priceType: 'HOUR' | 'DAY'; depositor: string }
 
 export async function createBooking(c: Ctx, userId: number, isStaff: boolean, b: BookingInput): Promise<number> {
   const db = c.env.DB
-  const settings = await beforeOrder(c.env, waiter(c), userId, isStaff)
+  const settings = await beforeOrder(c.env, waiter(c))
   const day = today()
   if (b.date < day || b.date > addDays(day, MAX_AHEAD_DAYS)) throw new ApiError(400, `예약은 오늘부터 ${MAX_AHEAD_DAYS}일 안의 날짜만 가능합니다.`)
   const space = await findSpace(db, b.spaceId, 'ROOM')
   if (!space) throw new ApiError(404, '예약할 수 없는 회의실입니다.')
-  if (b.priceType === 'DAY' && !dayPassOk(space, b.startHour)) throw new ApiError(400, '이 시각부터는 시간제가 더 저렴합니다. 시간제로 예약해 주세요.')
+  if (b.priceType === 'DAY' && !dayPassOk(space, b.startHour, openHours(settings).close)) throw new ApiError(400, '이 시각부터는 시간제가 더 저렴합니다. 시간제로 예약해 주세요.')
 
   const endHour = b.priceType === 'DAY' ? 24 : b.startHour + b.hours
   if (endHour > 24) throw new ApiError(400, '자정을 넘는 예약은 날짜를 나눠서 신청해 주세요.')
@@ -101,13 +109,13 @@ export async function createBooking(c: Ctx, userId: number, isStaff: boolean, b:
 
   try {
     const res = await db.batch([
-      insertOrder(db, userId, 'BOOKING', price, promo?.promo_id ?? null, b.depositor, due, at),
+      insertOrder(db, userId, 'BOOKING', price, promo?.promo_id ?? null, b.depositor, due, at, isStaff),
       db.prepare(`INSERT INTO bookings (order_id, user_id, space_id, price_type, start_at, end_at, created_at)
-        VALUES (last_insert_rowid(), ?, ?, ?, ?, ?, ?)`).bind(userId, space.space_id, b.priceType, start, end, at),
+        SELECT last_insert_rowid(), ?, ?, ?, ?, ?, ? WHERE changes() > 0`).bind(userId, space.space_id, b.priceType, start, end, at),
       db.prepare(`INSERT INTO slot_locks (space_id, slot_start, booking_id)
-        SELECT ?, value, last_insert_rowid() FROM json_each(?)`).bind(space.space_id, JSON.stringify(slots)),
+        SELECT ?, value, last_insert_rowid() FROM json_each(?) WHERE changes() > 0`).bind(space.space_id, JSON.stringify(slots)),
     ])
-    return res[0].meta.last_row_id
+    return savedOrderId(res)
   } catch (e) {
     if (isUnique(e)) throw new ApiError(409, '방금 다른 예약이 들어왔습니다. 다른 시간을 선택해 주세요.')
     throw e
@@ -118,7 +126,7 @@ export interface PassInput { spaceId: number; productId: number; startDate: stri
 
 export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: PassInput): Promise<number> {
   const db = c.env.DB
-  const settings = await beforeOrder(c.env, waiter(c), userId, isStaff)
+  const settings = await beforeOrder(c.env, waiter(c))
   const day = today()
   if (b.startDate < day || b.startDate > addDays(day, MAX_AHEAD_DAYS)) throw new ApiError(400, `시작일은 오늘부터 ${MAX_AHEAD_DAYS}일 안에서 선택해 주세요.`)
   const space = await findSpace(db, b.spaceId, 'SEAT')
@@ -137,13 +145,13 @@ export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: Pa
   const due = addMinutes(at, Number(settings.DEPOSIT_DUE_HOURS) * 60)
   try {
     const res = await db.batch([
-      insertOrder(db, userId, 'PASS', priceOf(product.price, promo), promo?.promo_id ?? null, b.depositor, due, at),
+      insertOrder(db, userId, 'PASS', priceOf(product.price, promo), promo?.promo_id ?? null, b.depositor, due, at, isStaff),
       db.prepare(`INSERT INTO passes (order_id, user_id, product_id, space_id, start_date, end_date, created_at)
-        VALUES (last_insert_rowid(), ?, ?, ?, ?, ?, ?)`).bind(userId, b.productId, space.space_id, b.startDate, end, at),
+        SELECT last_insert_rowid(), ?, ?, ?, ?, ?, ? WHERE changes() > 0`).bind(userId, b.productId, space.space_id, b.startDate, end, at),
       db.prepare(`INSERT INTO pass_locks (space_id, use_date, pass_id)
-        SELECT ?, value, last_insert_rowid() FROM json_each(?)`).bind(space.space_id, JSON.stringify(dateRange(b.startDate, end))),
+        SELECT ?, value, last_insert_rowid() FROM json_each(?) WHERE changes() > 0`).bind(space.space_id, JSON.stringify(dateRange(b.startDate, end))),
     ])
-    return res[0].meta.last_row_id
+    return savedOrderId(res)
   } catch (e) {
     if (isUnique(e)) throw new ApiError(409, '선택한 기간에 이미 이용 중인 좌석입니다.')
     throw e
@@ -190,7 +198,9 @@ export async function cancelOrder(c: Ctx, o: OrderRow, opt: CancelOption) {
   const at = now()
   const [table, lock, pk] = o.order_type === 'BOOKING' ? ['bookings', 'slot_locks', 'booking_id'] : ['passes', 'pass_locks', 'pass_id']
   // 입금 완료 후 환불 없이 취소하면 주문은 PAID로 남아 매출에 포함된다
-  const next = opt.refundAmount > 0 ? 'REFUND_WAIT' : o.status === 'PAID' ? 'PAID' : 'CANCELLED'
+  // 고객이 "입금했어요" 뒤 환불 없이 취소하면 CLAIMED로 남겨 직원이 입금 여부를 기록하게 한다
+  const unchecked = opt.by === 'CUSTOMER' && o.status === 'CLAIMED' && o.amount > 0 && opt.refundAmount === 0
+  const next = opt.refundAmount > 0 ? 'REFUND_WAIT' : o.status === 'PAID' || unchecked ? o.status : 'CANCELLED'
   const what = describe(o)
   const stmts = [
     db.prepare(`UPDATE ${table} SET status = 'CANCELLED', cancelled_at = ?, cancel_reason = ?
@@ -209,6 +219,8 @@ export async function cancelOrder(c: Ctx, o: OrderRow, opt: CancelOption) {
     stmts.push(notiUser(db, o.user_id, 'CANCELLED', '예약이 취소되었습니다', `${what} 이용이 취소되었습니다.${tail}`))
   } else if (opt.refundAmount > 0) {
     stmts.push(notiStaff(db, 'CANCELLED', '환불 요청', `${what} 취소로 ${opt.refundAmount.toLocaleString('ko-KR')}원 환불이 필요합니다.`))
+  } else if (unchecked) {
+    stmts.push(notiStaff(db, 'CANCELLED', '환불 없는 취소', `${what} 이용이 환불 없이 취소되었습니다. 입금 여부를 확인해 주세요.`))
   }
   stmts.push(db.prepare(`DELETE FROM ${lock} WHERE ${pk} IN (SELECT ${pk} FROM ${table} WHERE order_id = ? AND status = 'CANCELLED')`).bind(o.order_id))
   await runChecked(c, stmts)

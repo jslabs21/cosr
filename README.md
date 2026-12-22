@@ -27,6 +27,8 @@ npm run dev          # http://localhost:5173
 
 ## 배포 전 준비
 
+**Workers 유료 플랜이 필요합니다.** 로그인할 때 비밀번호 계산이 무료 플랜 한도(요청당 CPU 10ms)를 넘어 실패할 수 있습니다. 한도에 맞추려고 계산 강도를 낮추지 마세요.
+
 1. `wrangler.jsonc`의 `database_id`를 실제 값으로 교체하고 DDL 실행 (`db/README.md`)
 2. 비밀값 등록 (`--env test` 또는 `--env production`)
    - `npx wrangler secret put ACCOUNT_KEY --env test`: 환불계좌 암호화 키. **바꾸거나 잃어버리면 저장된 환불계좌를 읽을 수 없음**

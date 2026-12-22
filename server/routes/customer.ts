@@ -57,12 +57,12 @@ async function ownOrder(c: Ctx): Promise<OrderRow> {
 function cancelRule(o: OrderRow, limitHours: number): { can: boolean; refund: boolean; note: string } {
   if (o.res_status === 'CANCELLED') return { can: false, refund: false, note: '' }
   if (o.status === 'PENDING') return { can: true, refund: false, note: '입금 전이라 바로 취소됩니다.' }
-  if (o.status === 'CLAIMED') return { can: true, refund: o.amount > 0, note: '입금 내역을 확인한 뒤 전액 환불합니다.' }
-  if (o.status !== 'PAID') return { can: false, refund: false, note: '' }
+  if (o.status !== 'CLAIMED' && o.status !== 'PAID') return { can: false, refund: false, note: '' }
+  if (o.order_type === 'PASS' && o.status === 'CLAIMED' && o.start_at > today()) return { can: true, refund: o.amount > 0, note: '입금 내역을 확인한 뒤 전액 환불합니다.' }
   if (o.order_type === 'PASS') return { can: false, refund: false, note: '이용권 중도 해지는 직원에게 문의해 주세요.' }
   if (o.start_at <= now()) return { can: false, refund: false, note: '이용이 시작된 예약은 취소할 수 없습니다.' }
   return refundable(o.start_at, limitHours)
-    ? { can: true, refund: o.amount > 0, note: `이용 ${limitHours}시간 전까지는 전액 환불합니다.` }
+    ? { can: true, refund: o.amount > 0, note: `이용 ${limitHours}시간 전까지는 전액 환불합니다.${o.status === 'CLAIMED' ? ' 입금 내역을 확인한 뒤 보내 드립니다.' : ''}` }
     : { can: true, refund: false, note: `이용 시작까지 ${limitHours}시간이 남지 않아 취소해도 환불되지 않습니다.` }
 }
 

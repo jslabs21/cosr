@@ -4,7 +4,8 @@
 -- 빈 DB(0001_init.sql 직후)에 한 번만 실행. 날짜는 실행한 날 기준으로 계산됨
 -- password_hash는 자리표시 값이라 로그인 불가. 암호화 방식 확정 후 화면 스레드에서 교체
 
-INSERT INTO branches (branch_id, name, address) VALUES (1, '[샘플] 1호점', '[샘플] 서울시 샘플구 샘플로 1');
+-- 지점 1은 0001_init.sql에서 이미 만들어짐
+UPDATE branches SET name = '[샘플] 1호점', address = '[샘플] 서울시 샘플구 샘플로 1' WHERE branch_id = 1;
 
 INSERT INTO users (user_id, email, password_hash, name, phone, role, status) VALUES
   (1, 'admin@example.com', 'SAMPLE_NO_LOGIN', '샘플관리자', '01000000001', 'ADMIN',    'ACTIVE'),

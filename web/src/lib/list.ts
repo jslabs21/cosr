@@ -12,9 +12,12 @@ export function useList(path: string, query: Ref<Record<string, unknown>> = ref(
     await attempt(async () => {
       const r = await api.get(path, { ...query.value, page: page.value })
       if (my !== seq) return // 늦게 도착한 이전 조회는 버린다
-      rows.value = r.list
       total.value = r.total ?? r.list.length
       size.value = r.size ?? 30
+      // 마지막 쪽의 마지막 건을 처리해 쪽이 없어졌으면 앞쪽으로 (page 감시가 다시 조회)
+      const last = Math.max(1, Math.ceil(total.value / size.value))
+      if (page.value > last) { page.value = last; return }
+      rows.value = r.list
     })
     if (my === seq) loading.value = false
   }

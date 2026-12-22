@@ -3,15 +3,14 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../lib/auth'
 import { attempt } from '../lib/ui'
+import { safeNext } from '../router'
 const auth = useAuth(), router = useRouter(), route = useRoute()
 const f = reactive({ email: '', password: '' })
 const busy = ref(false)
 async function submit() {
   busy.value = true
   if (await attempt(() => auth.enter('/login', f))) {
-    const next = String(route.query.next ?? '')
-    // 다른 사이트로 보내는 주소(//evil.com)는 무시
-    await router.replace(/^\/(?![/\\])/.test(next) ? next : auth.isStaff ? '/admin' : '/')
+    await router.replace(safeNext(route.query.next) ?? (auth.isStaff ? '/admin' : '/'))
   }
   busy.value = false
 }

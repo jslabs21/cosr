@@ -8,14 +8,15 @@ import Price, { type PriceInfo } from '../components/Price.vue'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { todayKst, won } from '../lib/format'
-import { attempt } from '../lib/ui'
+import { attempt, latestOnly } from '../lib/ui'
 
 interface Seat { space_id: number; name: string; capacity: number; description: string | null; image_path: string | null; grade_id: number; grade_name: string; product_id: number; product_name: string; price: PriceInfo; taken: number }
 const auth = useAuth(), router = useRouter(), route = useRoute()
 const start = ref(todayKst()), months = ref(1), busy = ref(false)
 const d = ref<{ start: string; end: string; months: number; terms: number[]; promo: { name: string; discount_rate: number } | null; list: Seat[] }>()
 const sel = ref<Seat | null>(null), depositor = ref(auth.user?.name ?? '')
-const load = () => attempt(async () => { d.value = await api.get('/seats', { start: start.value, months: months.value }); months.value = d.value!.months })
+const latest = latestOnly()
+const load = () => latest(() => api.get('/seats', { start: start.value, months: months.value }), (r) => { d.value = r; months.value = r.months })
 watch([start, months], load)
 void load()
 const groups = computed(() => {

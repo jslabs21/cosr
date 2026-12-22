@@ -279,6 +279,9 @@ CREATE TABLE audit_logs (
 );
 CREATE INDEX ix_audit_logs_created ON audit_logs(created_at);
 
+-- 기본 지점 1건 (공간 등록에 필요. 1차는 지점 관리 화면이 없음)
+INSERT INTO branches (branch_id, name) VALUES (1, '1호점');
+
 -- 운영 설정 기본값 (계좌는 운영 설정 화면에서 입력)
 INSERT INTO settings (setting_key, setting_value, description) VALUES
   ('DEPOSIT_DUE_HOURS',  '1',     '입금기한(신청 후 시간)'),

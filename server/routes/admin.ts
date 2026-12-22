@@ -79,11 +79,26 @@ admin.post('/orders/:id/confirm', async (c) => {
   const o = await theOrder(c)
   const db = c.env.DB
   const [table, to] = o.order_type === 'BOOKING' ? ['bookings', 'CONFIRMED'] : ['passes', 'ACTIVE']
+  // 고객이 환불 없이 취소한 건은 입금 사실만 기록하고 취소 상태는 그대로 둔다
+  const cancelled = o.res_status === 'CANCELLED'
   await runChecked(c, [
-    db.prepare(`UPDATE orders SET status = 'PAID', confirmed_by = ?, confirmed_at = ? WHERE order_id = ? AND status IN ('PENDING','CLAIMED')`).bind(uid(c), now(), o.order_id),
-    db.prepare(`UPDATE ${table} SET status = '${to}' WHERE order_id = ? AND status = 'HOLD' AND changes() > 0`).bind(o.order_id),
-    audit(db, uid(c), '입금확인', 'orders', o.order_id, `${o.status} → PAID, ${o.amount}원`),
-    notiUser(db, o.user_id, 'CONFIRMED', '입금이 확인되었습니다', `${describe(o)} 이용이 확정되었습니다.`),
+    // 조회한 뒤 고객이 취소했으면 0건이 되도록 예약 상태도 함께 확인
+    db.prepare(`UPDATE orders SET status = 'PAID', confirmed_by = ?, confirmed_at = ? WHERE order_id = ? AND status IN ('PENDING','CLAIMED')
+      AND EXISTS (SELECT 1 FROM ${table} r WHERE r.order_id = orders.order_id AND r.status = ?)`).bind(uid(c), now(), o.order_id, o.res_status),
+    ...(cancelled ? [] : [db.prepare(`UPDATE ${table} SET status = '${to}' WHERE order_id = ? AND status = 'HOLD' AND changes() > 0`).bind(o.order_id)]),
+    audit(db, uid(c), '입금확인', 'orders', o.order_id, `${o.status} → PAID, ${o.amount}원${cancelled ? ', 취소된 예약' : ''}`),
+    ...(cancelled ? [] : [notiUser(db, o.user_id, 'CONFIRMED', '입금이 확인되었습니다', `${describe(o)} 이용이 확정되었습니다.`)]),
+  ])
+  return c.json({ ok: true })
+})
+
+/** 환불 없이 취소된 "입금했어요" 건에 실제 입금이 없었을 때 */
+admin.post('/orders/:id/no-deposit', async (c) => {
+  const o = await theOrder(c)
+  if (o.res_status !== 'CANCELLED') throw new ApiError(409, '취소된 신청만 처리할 수 있습니다.')
+  await runChecked(c, [
+    c.env.DB.prepare(`UPDATE orders SET status = 'CANCELLED' WHERE order_id = ? AND status = 'CLAIMED'`).bind(o.order_id),
+    audit(c.env.DB, uid(c), '입금없음종료', 'orders', o.order_id, 'CLAIMED → CANCELLED'),
   ])
   return c.json({ ok: true })
 })
@@ -366,6 +381,7 @@ admin.put('/users/:id/status', async (c) => {
     db.prepare(`UPDATE users SET status = ? WHERE user_id = ? AND status <> 'LEFT'`).bind(st, id),
     audit(db, uid(c), st === 'BLOCKED' ? '이용정지' : '정지해제', 'users', id),
     db.prepare(`DELETE FROM user_sessions WHERE user_id = ? AND ? = 'BLOCKED'`).bind(id, st),
+    db.prepare(`DELETE FROM device_tokens WHERE user_id = ? AND ? = 'BLOCKED'`).bind(id, st),
   ])
   return c.json({ ok: true })
 })
@@ -376,6 +392,7 @@ admin.post('/users/:id/temp-password', async (c) => {
     db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y' WHERE user_id = ? AND status <> 'LEFT'`).bind(await hashPassword(pw), id),
     audit(db, uid(c), '임시비밀번호발급', 'users', id),
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id),
+    db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id),
   ])
   return c.json({ temp_password: pw })
 })

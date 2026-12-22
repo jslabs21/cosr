@@ -7,17 +7,18 @@ import Price, { type PriceInfo } from '../components/Price.vue'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { todayKst, won, ymd } from '../lib/format'
-import { attempt, toast } from '../lib/ui'
+import { attempt, latestOnly, toast } from '../lib/ui'
 
 interface Hour { hour: number; state: 'FREE' | 'BOOKED' | 'CLOSED' | 'PAST'; day_ok: boolean }
 const route = useRoute(), router = useRouter(), auth = useAuth()
 const date = ref(String(route.query.date ?? todayKst()))
-const d = ref<{ room: { space_id: number; name: string; capacity: number; description: string | null; image_path: string | null; hour: PriceInfo; day: PriceInfo | null }; hours: Hour[]; promo: { name: string; discount_rate: number } | null }>()
+const d = ref<{ room: { space_id: number; name: string; capacity: number; description: string | null; image_path: string | null; hour: PriceInfo; day: PriceInfo | null }; hours: Hour[]; refund_limit_hours: number; promo: { name: string; discount_rate: number } | null }>()
 const mode = ref<'HOUR' | 'DAY'>('HOUR')
 const from = ref<number | null>(null), to = ref<number | null>(null) // 시작 칸과 마지막 칸
 const depositor = ref(auth.user?.name ?? ''), busy = ref(false)
 
-const load = () => attempt(async () => { d.value = await api.get(`/rooms/${route.params.id}`, { date: date.value }) })
+const latest = latestOnly()
+const load = () => latest(() => api.get(`/rooms/${route.params.id}`, { date: date.value }), (r) => { d.value = r })
 const clear = () => { from.value = to.value = null }
 watch(date, () => { clear(); void router.replace({ query: { date: date.value } }); void load() })
 watch(mode, clear)
@@ -49,7 +50,7 @@ const price = computed<PriceInfo | null>(() => {
   return { list, discount, amount: list - discount }
 })
 const dayCheaper = computed(() => mode.value === 'HOUR' && !!price.value && !!d.value?.room.day && price.value.list > d.value.room.day.list && dayStart(from.value!))
-const noRefund = computed(() => from.value !== null && new Date(`${date.value}T${hh(from.value)}:00+09:00`).getTime() - Date.now() < 24 * 3600_000)
+const noRefund = computed(() => from.value !== null && new Date(`${date.value}T${hh(from.value)}:00+09:00`).getTime() - Date.now() < d.value!.refund_limit_hours * 3600_000)
 
 async function submit() {
   if (!auth.user) return router.push({ path: '/login', query: { next: route.fullPath } })
@@ -106,7 +107,7 @@ async function submit() {
             <dt>입금할 금액</dt><dd class="total num">{{ won(price?.amount) }}</dd>
           </dl>
           <p v-if="dayCheaper" class="warn">1일권({{ won(d.room.day!.amount) }})이 더 저렴합니다. <button type="button" class="btn sm" @click="mode = 'DAY'">1일권으로 바꾸기</button></p>
-          <p v-if="noRefund" class="warn">이용 시작까지 24시간이 남지 않아, 입금이 확인된 뒤에는 취소해도 환불되지 않습니다.</p>
+          <p v-if="noRefund" class="warn">이용 시작까지 {{ d.refund_limit_hours }}시간이 남지 않아, 입금이 확인된 뒤에는 취소해도 환불되지 않습니다.</p>
           <label class="f">입금자명<small>통장에 찍히는 이름과 같아야 확인이 빠릅니다.</small><input v-model="depositor" maxlength="30" required /></label>
         </template>
         <button class="btn main wide" :disabled="from === null || busy">{{ auth.user ? '예약 신청' : '로그인하고 예약' }}</button>

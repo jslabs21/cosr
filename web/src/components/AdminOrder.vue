@@ -25,7 +25,10 @@ async function act(fn: () => Promise<unknown>, okText: string) {
   emit('changed')
 }
 async function confirmPay() {
-  if (await ask('입금을 확인했나요?', `입금자명 ${o.value.depositor_name}, ${won(o.value.amount)}\n통장 내역과 같은지 확인해 주세요.`, '입금 확인')) await act(() => api.post(`/admin/orders/${p.id}/confirm`), '확정했습니다.')
+  if (await ask('입금을 확인했나요?', `입금자명 ${o.value.depositor_name}, ${won(o.value.amount)}\n통장 내역과 같은지 확인해 주세요.`, '입금 확인')) await act(() => api.post(`/admin/orders/${p.id}/confirm`), o.value.res_status === 'CANCELLED' ? '입금을 기록했습니다.' : '확정했습니다.')
+}
+async function noDeposit() {
+  if (await ask('입금이 없었나요?', '통장에 입금 내역이 없을 때만 사용하세요. 취소로 마칩니다.', '입금 없음', true)) await act(() => api.post(`/admin/orders/${p.id}/no-deposit`), '입금 없음으로 마쳤습니다.')
 }
 const submit = () => mode.value === 'cancel'
   ? act(() => api.post(`/admin/orders/${p.id}/cancel`, { refund_amount: amount.value }), '취소했습니다.')
@@ -50,6 +53,7 @@ const submit = () => mode.value === 'cancel'
         <template v-if="o.refund_id"><dt>환불</dt><dd class="num">{{ won(o.refund_amount) }} {{ o.refund_status === 'DONE' ? '완료' : '대기' }}</dd></template>
       </dl>
 
+      <p v-if="o.status === 'CLAIMED' && o.res_status === 'CANCELLED'" class="warn">고객이 환불 없이 취소했습니다. 통장에 입금이 있으면 입금 확인을, 없으면 입금 없음을 눌러 주세요.</p>
       <form v-if="mode" class="card stack" @submit.prevent="submit">
         <label class="f">환불 금액(원)
           <small v-if="mode === 'cancel'">0이면 환불 없이 취소합니다. 최대 {{ won(o.amount) }}</small>
@@ -60,6 +64,7 @@ const submit = () => mode.value === 'cancel'
       <div v-else class="row end">
         <button v-if="o.res_status === 'CANCELLED' && ['EXPIRED', 'CANCELLED', 'PAID'].includes(o.status) && o.amount > 0" class="btn" @click="mode = 'refund'; amount = o.amount">환불 등록</button>
         <button v-if="o.res_status !== 'CANCELLED'" class="btn danger" @click="mode = 'cancel'">취소</button>
+        <button v-if="o.status === 'CLAIMED' && o.res_status === 'CANCELLED'" class="btn danger" :disabled="busy" @click="noDeposit">입금 없음</button>
         <button v-if="['PENDING', 'CLAIMED'].includes(o.status)" class="btn main" :disabled="busy" @click="confirmPay">입금 확인</button>
       </div>
     </template>

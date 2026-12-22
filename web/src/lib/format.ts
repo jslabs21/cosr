@@ -29,6 +29,7 @@ export function period(o: OrderLike): string {
 /** [글자, 색] */
 export function orderState(o: { status: string; res_status: string; order_type?: string }): [string, string] {
   if (o.status === 'PAID' && o.res_status === 'CANCELLED') return ['취소(환불 없음)', 'gray']
+  if (o.status === 'CLAIMED' && o.res_status === 'CANCELLED') return ['취소(입금 확인 중)', 'amber']
   const m: Record<string, [string, string]> = {
     PENDING: ['입금 대기', 'amber'], CLAIMED: ['입금 확인 중', 'blue'], PAID: ['확정', 'green'], EXPIRED: ['기한초과 취소', 'gray'],
     CANCELLED: ['취소', 'gray'], REFUND_WAIT: ['환불 대기', 'red'], REFUNDED: ['환불 완료', 'gray'],
