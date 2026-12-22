@@ -269,19 +269,38 @@ describe('자동 확정', () => {
     expect(await order(id)).toMatchObject({ status: 'REFUNDED', confirm_method: 'AUTO', confirmed_by: null, confirmed_at: START })
   })
   test('R2 입금한 뒤에 신청하면 5분 작업이 확정. 직원 알림은 한 번만', async () => {
-    await pay('입금 6,000원 홍길동')
+    await pay('입금 6,000원 고객A')
     expect((await last()).match_status).toBe('UNMATCHED')
     setNow('2027-01-05 08:50:00'); await cron()
-    const id = await book(a)
+    const id = await book(a, { depositor_name: '고객 A' })
     await cron()
     expect((await order(id)).status).toBe('PAID')
     expect(await last()).toMatchObject({ match_status: 'AUTO', order_id: id })
     expect(await count('DEPOSIT_CHECK')).toBe(2)
-    await pay('입금 9,000원 김철수')
-    const late = async () => { setNow('2027-01-05 09:55:00'); return book(b, { start_hour: 14, hours: 3, depositor_name: '김철수' }) }
+    await pay('입금 9,000원 고객B')
+    const late = async () => { setNow('2027-01-05 09:55:00'); return book(b, { start_hour: 14, hours: 3, depositor_name: '고객B' }) }
     const id2 = await late(); await cron(); await cron() // 1시간을 넘긴 신청
     expect((await order(id2)).status).toBe('PENDING')
     expect(await count('DEPOSIT_CHECK')).toBe(4)
+  })
+  test('B7 직원이 입금 연결 없이 확정한 같은 금액 신청이 있으면 추천만', async () => {
+    const x = await book(a), y = await book(b, { start_hour: 14, depositor_name: '이영희' })
+    await pay('입금 6,000원 고객A') // 같은 금액 신청이 2건이라 미매칭
+    expect((await last()).match_status).toBe('UNMATCHED')
+    await t.call(staff, 'POST', `/api/admin/orders/${x}/confirm`)
+    const next = await book(a, { start_hour: 17, depositor_name: '고객A' }); await cron()
+    expect([(await order(next)).status, (await order(y)).status]).toEqual(['PENDING', 'PENDING'])
+    expect(await last()).toMatchObject({ match_status: 'SUGGEST', suggest_order_id: next })
+    // 폰이 끊겨 알림이 늦게 온 경우도 같다
+    await t.db.prepare('DELETE FROM bank_deposits').run()
+    await pay('입금 6,000원 고객A 잔액 1', { posted_at: START })
+    expect((await order(next)).status).toBe('PENDING')
+  })
+  test('B8 먼저 온 입금에 맞춰 다른 고객이 신청하면 추천만', async () => {
+    await pay('입금 6,000원 고객A')
+    const id = await book(b, { depositor_name: '고객A' }); await cron()
+    expect((await order(id)).status).toBe('PENDING')
+    expect(await last()).toMatchObject({ match_status: 'SUGGEST', suggest_order_id: id })
   })
   test('R2 이미 환불·확정에 쓴 주문을 추천한 입금은 다시 맞추지 않음', async () => {
     const id = await book(a, { depositor_name: '홍길동이' })

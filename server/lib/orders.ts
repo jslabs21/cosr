@@ -17,7 +17,7 @@ export interface Space {
 export interface OrderRow {
   order_id: number; user_id: number; order_type: 'BOOKING' | 'PASS'; amount: number; status: string
   confirmed_at: string | null; confirm_method: 'STAFF' | 'AUTO'; res_status: string; start_at: string; end_at: string; space_name: string
-  depositor_name: string; created_at: string
+  depositor_name: string; user_name: string; created_at: string
 }
 
 export type HourState = 'FREE' | 'BOOKED' | 'CLOSED' | 'PAST'

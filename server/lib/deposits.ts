@@ -83,6 +83,14 @@ export async function matchDeposit(env: Env, wait: Wait, id: number): Promise<vo
     const again = await one(db, `SELECT 1 FROM bank_deposits WHERE raw_text = ? AND deposit_id < ? AND posted_at >= ? LIMIT 1`,
       d.raw_text, id, addMinutes(d.posted_at, -1440))
     let r: Decision = again ? { kind: 'UNMATCHED', note: '같은 내용의 알림이 먼저 들어옴. 중복인지 확인' } : decide(d.depositor_name, orders)
+    if (r.kind === 'CONFIRM') {
+      // 직원이 이 입금을 보고 이름이 다른 신청을 이미 확정했을 수 있다. 연결 기록이 없으니 추천만 한다
+      const used = await one(db, `SELECT 1 FROM orders o WHERE o.amount = ? AND o.confirm_method = 'STAFF' AND o.confirmed_at >= ? AND ${NO_DEPOSIT} LIMIT 1`,
+        d.amount, addMinutes(d.posted_at, -CLOCK_MIN))
+      if (used) r = { ...r, kind: 'SUGGEST', note: '직원이 입금 연결 없이 확정한 같은 금액의 신청이 있음. 이미 쓴 입금인지 확인' }
+      // 이미 와 있던 입금은 이름과 금액을 아는 다른 사람이 맞춰 신청할 수 있다. 회원 이름까지 같을 때만 확정
+      else if (d.match_status !== 'NEW' && normName(r.order.user_name) !== normName(d.depositor_name)) r = { ...r, kind: 'SUGGEST', note: '입금한 뒤에 들어온 신청이고 회원 이름이 다름' }
+    }
     if (r.kind === 'CONFIRM' && mode === 'SHADOW') r = { ...r, kind: 'SUGGEST', note: '자동 확정 대상(맞추기만 하는 중)' }
 
     if (r.kind === 'CONFIRM' || r.kind === 'LINK') {
