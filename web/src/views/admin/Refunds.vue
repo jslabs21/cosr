@@ -44,7 +44,7 @@ async function saveAcc() {
     </div>
     <DataGrid clickable :rows="rows" :loading="loading" :cols="[{ key: 'user_name', name: '고객' }, { key: 'refund_amount', name: '환불 금액', align: 'right' }, { key: 'has_account', name: '환불계좌' }, { key: 'checked', name: '입금 확인' }, { key: 'space_name', name: '공간' }, { key: 'period', name: '이용' }, { key: 'at', name: query.status === 'WAIT' ? '취소일시' : '환불일시' }]" @pick="open">
       <template #refund_amount="{ row }"><b>{{ won(row.refund_amount) }}</b></template>
-      <template #has_account="{ row }"><span class="badge" :class="row.has_account ? 'green' : 'amber'">{{ row.has_account ? '입력됨' : '미입력' }}</span></template>
+      <template #has_account="{ row }"><span class="badge" :class="row.has_account ? 'green' : row.refund_status === 'DONE' ? '' : 'amber'">{{ row.has_account ? '입력됨' : row.refund_status === 'DONE' ? '삭제됨' : '미입력' }}</span></template>
       <template #checked="{ row }"><span class="badge" :class="row.confirmed_at ? 'green' : 'red'">{{ row.confirmed_at ? '확인됨' : '통장 확인 필요' }}</span></template>
       <template #period="{ row }"><span class="num">{{ period(row as any) }}</span></template>
       <template #at="{ row }"><span class="num">{{ ymdhm(query.status === 'WAIT' ? row.cancelled_at : row.refunded_at) }}</span></template>
@@ -58,6 +58,7 @@ async function saveAcc() {
         <dt>결제금액</dt><dd class="num">{{ won(cur.amount) }}</dd>
         <dt>환불 금액</dt><dd class="num"><b>{{ won(cur.refund_amount) }}</b></dd>
         <template v-if="acc"><dt>환불계좌</dt><dd class="num">{{ acc.bank_name }} {{ acc.account_no }} {{ acc.holder_name }}</dd></template>
+        <template v-if="cur.refund_status === 'DONE' && !cur.has_account"><dt>환불계좌</dt><dd class="sub">보관 기간(환불 후 30일)이 지나 삭제됨</dd></template>
       </dl>
       <template v-if="cur.refund_status === 'WAIT'">
         <p v-if="!cur.confirmed_at" class="warn">직원이 입금을 확인한 적이 없는 주문입니다. 통장에 입금이 있는지 먼저 확인해 주세요.</p>

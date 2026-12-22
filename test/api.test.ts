@@ -403,6 +403,29 @@ describe('보안 검사 회귀', () => {
     expect(ipKey('::ffff:1.2.3.4')).toBe('ip:1.2.3.4')
     expect(ipKey('1.2.3.4')).toBe('ip:1.2.3.4')
   })
+  test('S7 환불 완료 30일 뒤 계좌번호와 예금주만 삭제', async () => {
+    await claimCancel(a)
+    const rid = await t.val('SELECT refund_id FROM refunds')
+    await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { deposit_checked: true })
+    await claimCancel(b) // 환불 대기로 남는 건
+    const get = (st: string) => t.db.prepare('SELECT * FROM refunds WHERE status = ?').bind(st).first<any>()
+    const done = await get('DONE'), wait = await get('WAIT')
+    const logs = await t.val('SELECT count(*) FROM audit_logs')
+    expect([done.account_enc, done.holder_name, wait.account_enc, wait.holder_name]).not.toContain(null)
+
+    setNow('2027-02-04 08:29:59') // 완료 시각(01-05 08:30:00)에서 30일 되기 1초 전
+    await cron()
+    expect(await get('DONE')).toEqual(done)
+    setNow('2027-02-04 08:30:00')
+    await cron()
+    expect(await get('DONE')).toEqual({ ...done, account_enc: null, holder_name: null })
+    setNow('2028-01-01 00:00:00')
+    await cron()
+    expect(await get('WAIT')).toEqual(wait)
+    expect(await t.val('SELECT count(*) FROM audit_logs')).toBe(logs)
+    expect((await t.call(staff, 'GET', '/api/admin/refunds?status=DONE')).body.list[0]).toMatchObject({ has_account: 0, refund_amount: done.amount, refund_status: 'DONE' })
+    expect((await t.call(staff, 'GET', `/api/admin/refunds/${rid}/account`)).body.account_no).toBeNull()
+  })
   test('S8 비정상 쪽 번호', async () => {
     for (const p of ['1e999', '-1', 'abc', '1e300']) expect((await t.call(staff, 'GET', `/api/admin/orders?page=${p}`)).status).toBe(200)
   })

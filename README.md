@@ -23,7 +23,7 @@ npm run dev          # http://localhost:5173
 
 - `npm test`: 테스트
 - `npm run build`: 타입 검사 후 화면 빌드
-- 5분 작업(자동취소, 알림)을 로컬에서 바로 실행: `npx wrangler dev --test-scheduled` 후 `/cdn-cgi/handler/scheduled` 호출
+- 5분 작업(자동취소, 알림, 환불 완료 30일 뒤 계좌번호·예금주 삭제)을 로컬에서 바로 실행: `npx wrangler dev --test-scheduled` 후 `/cdn-cgi/handler/scheduled` 호출
 
 ## 배포 전 준비
 

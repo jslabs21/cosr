@@ -249,7 +249,10 @@ export async function expireOrders(env: Env, wait: (p: Promise<unknown>) => void
   ])
 }
 
-/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 지난 세션 정리 */
+/** 환불을 마친 뒤 계좌번호와 예금주를 보관하는 기간(일) */
+const REFUND_ACCOUNT_KEEP_DAYS = 30
+
+/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 지난 세션과 환불계좌 정리 */
 export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
   await expireOrders(env, wait)
   const db = env.DB
@@ -263,6 +266,10 @@ export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
         FROM bookings b JOIN spaces s ON s.space_id = b.space_id WHERE ${cond} RETURNING noti_id, user_id, title, body`).bind(at, soon),
     db.prepare(`UPDATE bookings AS b SET reminded_at = ?1 WHERE ${cond}`).bind(at, soon),
     db.prepare('DELETE FROM user_sessions WHERE expires_at <= ?').bind(at),
+    // 환불 금액, 은행, 처리 이력은 남긴다. 환불 대기(WAIT)는 송금에 필요하므로 지우지 않는다
+    db.prepare(`UPDATE refunds SET account_enc = NULL, holder_name = NULL
+      WHERE status = 'DONE' AND processed_at <= ? AND (account_enc IS NOT NULL OR holder_name IS NOT NULL)`)
+      .bind(addMinutes(at, -REFUND_ACCOUNT_KEEP_DAYS * 24 * 60)),
   ]
   // 만료 예정 알림은 새벽에 울리지 않도록 9시 이후에만
   if (at.slice(11, 13) >= '09') {
