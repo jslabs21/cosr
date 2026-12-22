@@ -1,0 +1,313 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import { scheduled } from '../server/lib/orders.ts'
+import { setNow, setup } from './helper.ts'
+
+let t: Awaited<ReturnType<typeof setup>>
+let a: string, b: string, staff: string, admin: string
+const START = '2027-01-05 08:30:00' // 화요일
+
+beforeAll(async () => {
+  setNow(START)
+  t = await setup()
+  ;[a, b, staff, admin] = await Promise.all(['a@t.co', 'b@t.co', 'staff@t.co', 'admin@t.co'].map(t.login))
+  await t.db.prepare(`UPDATE user_sessions SET expires_at = '2099-01-01 00:00:00'`).run() // 날짜를 옮기는 테스트용
+})
+afterAll(async () => { vi.useRealTimers(); await t.mf.dispose() })
+beforeEach(async () => {
+  setNow(START)
+  await t.db.batch(['slot_locks', 'pass_locks', 'refunds', 'bookings', 'passes', 'orders', 'promotions', 'space_closures', 'notifications', 'audit_logs'].map((x) => t.db.prepare(`DELETE FROM ${x}`)))
+  await t.db.prepare(`UPDATE settings SET setting_value = CASE setting_key WHEN 'OPEN_TIME' THEN '00:00' ELSE '24:00' END WHERE setting_key IN ('OPEN_TIME','CLOSE_TIME')`).run()
+})
+
+const hourly = (o = {}) => ({ space_id: 1, date: '2027-01-07', start_hour: 10, hours: 2, price_type: 'HOUR', depositor_name: '홍길동', ...o })
+const book = (tk: string, o = {}) => t.call(tk, 'POST', '/api/my/bookings', hourly(o))
+const pass = (tk: string, o = {}) => t.call(tk, 'POST', '/api/my/passes', { space_id: 3, product_id: 1, start_date: '2027-01-10', depositor_name: '홍길동', ...o })
+const order = async (id: number) => t.db.prepare('SELECT * FROM orders WHERE order_id = ?').bind(id).first<any>()
+const cron = () => scheduled(t.env, () => {})
+const ACC = { bank_name: '국민', account_no: '123-456-789', holder_name: '홍길동' }
+
+describe('로그인과 권한', () => {
+  test('가입, 중복 이메일, 틀린 비밀번호', async () => {
+    const u = { email: 'New@T.co', password: 'abcd1234', name: '새고객', phone: '010-1234-5678' }
+    const r = await t.call(null, 'POST', '/api/signup', u)
+    expect(r.status).toBe(201)
+    expect((await t.call(r.body.token, 'GET', '/api/me')).body.user).toMatchObject({ email: 'new@t.co', role: 'CUSTOMER', phone: '01012345678' })
+    expect((await t.call(null, 'POST', '/api/signup', { ...u, role: 'ADMIN' })).status).toBe(409)
+    expect((await t.call(null, 'POST', '/api/login', { email: 'new@t.co', password: 'x' })).status).toBe(401)
+  })
+  test('웹은 HttpOnly 쿠키, x-client 없는 변경 요청은 거부', async () => {
+    const { app } = await import('../server/index.ts')
+    const send = (h: Record<string, string>) => app.request('https://x/api/login', { method: 'POST', body: JSON.stringify({ email: 'a@t.co', password: 'password1' }), headers: h }, t.env)
+    const ok = await send({ 'x-client': 'web' })
+    expect(ok.headers.get('set-cookie')).toMatch(/HttpOnly; Secure; SameSite=Strict/)
+    expect(await ok.json()).toEqual({})
+    expect((await send({})).status).toBe(403)
+  })
+  test('역할별 접근', async () => {
+    for (const p of ['/api/admin/orders', '/api/admin/users', '/api/admin/dashboard']) {
+      expect((await t.call(null, 'GET', p)).status).toBe(401)
+      expect((await t.call(a, 'GET', p)).status).toBe(403)
+      expect((await t.call(staff, 'GET', p)).status).toBe(200)
+    }
+    for (const p of ['/api/admin/settings', '/api/admin/staff', '/api/admin/promotions', '/api/admin/audit']) {
+      expect((await t.call(staff, 'GET', p)).status).toBe(403)
+      expect((await t.call(admin, 'GET', p)).status).toBe(200)
+    }
+    const space = { space_type: 'ROOM', branch_id: 1, name: 'X', capacity: 1, hourly_price: 1, sort_no: 0 }
+    expect((await t.call(staff, 'POST', '/api/admin/spaces', space)).status).toBe(403)
+  })
+  test('임시 비밀번호는 바꾸기 전까지 다른 기능을 막고, 직원은 관리자 계정을 못 건드림', async () => {
+    const r = await t.call(admin, 'POST', '/api/admin/staff', { email: 's2@t.co', name: '직원2', phone: '01011112222' })
+    const tk = (await t.call(null, 'POST', '/api/login', { email: 's2@t.co', password: r.body.temp_password })).body.token
+    expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
+    expect((await t.call(tk, 'PUT', '/api/me/password', { password: r.body.temp_password, new_password: 'newpass12' })).status).toBe(200)
+    expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(200)
+    expect((await t.call(tk, 'POST', '/api/admin/users/1/temp-password')).status).toBe(404)
+    expect((await t.call(admin, 'PUT', '/api/admin/users/2/status', { status: 'ACTIVE' })).status).toBe(200)
+    expect((await t.call(tk, 'PUT', '/api/admin/users/2/status', { status: 'BLOCKED' })).status).toBe(404)
+  })
+  test('이용정지하면 로그인이 바로 풀림', async () => {
+    const tk = await t.login('b@t.co')
+    await t.call(staff, 'PUT', '/api/admin/users/4/status', { status: 'BLOCKED' })
+    expect((await t.call(tk, 'GET', '/api/my/orders')).status).toBe(401)
+    expect((await t.call(null, 'POST', '/api/login', { email: 'b@t.co', password: 'password1' })).status).toBe(403)
+    await t.call(staff, 'PUT', '/api/admin/users/4/status', { status: 'ACTIVE' })
+    b = await t.login('b@t.co')
+  })
+})
+
+describe('회의실 예약', () => {
+  test('같은 시간 동시 신청은 1건만 성공', async () => {
+    const r = await Promise.all([book(a), book(b), book(a, { start_hour: 11 }), book(b, { start_hour: 9 }), book(b)])
+    const ok = r.filter((x) => x.status === 201).length
+    expect(ok).toBeGreaterThanOrEqual(1)
+    expect(r.every((x) => [201, 409].includes(x.status))).toBe(true)
+    expect(await t.val('SELECT count(*) FROM orders')).toBe(ok) // 실패한 신청은 주문도 남지 않음
+    expect(await t.val('SELECT count(*) FROM (SELECT 1 FROM slot_locks GROUP BY space_id, slot_start HAVING count(*) > 1)')).toBe(0)
+  })
+  test('이어지는 시간은 가능, 자정까지 가능, 자정 넘김·지난 시간·먼 날짜는 거부', async () => {
+    expect((await book(a)).status).toBe(201)
+    expect((await book(b, { start_hour: 12 })).status).toBe(201)
+    expect((await book(b, { start_hour: 22, hours: 2 })).status).toBe(201)
+    expect((await book(b, { start_hour: 23, hours: 2 })).status).toBe(400)
+    expect((await book(b, { date: '2027-01-05', start_hour: 8 })).status).toBe(400)
+    expect((await book(b, { date: '2027-01-05', start_hour: 9 })).status).toBe(201)
+    expect((await book(b, { date: '2027-06-01' })).status).toBe(400)
+    expect((await book(b, { space_id: 3 })).status).toBe(404)
+  })
+  test('요금은 서버가 계산하고 할인은 기간 안에만', async () => {
+    const r1 = await book(a, { amount: 1 })
+    expect(await order(r1.body.order_id)).toMatchObject({ list_amount: 6000, amount: 6000, promo_id: null })
+    expect((await t.call(admin, 'POST', '/api/admin/promotions', { name: '오픈', discount_rate: 20, start_date: '2027-01-05', end_date: '2027-01-06' })).status).toBe(200)
+    expect((await t.call(admin, 'POST', '/api/admin/promotions', { name: '겹침', discount_rate: 10, start_date: '2027-01-06' })).status).toBe(409)
+    expect(await order((await book(a, { space_id: 2 })).body.order_id)).toMatchObject({ list_amount: 6000, discount_amount: 1200, amount: 4800 })
+    expect(await order((await book(a, { space_id: 2, price_type: 'DAY', start_hour: 13 })).body.order_id)).toMatchObject({ amount: 24000 })
+    expect(await order((await pass(a)).body.order_id)).toMatchObject({ amount: 480000 })
+    expect(await order((await pass(a, { product_id: 2, start_date: '2027-03-01' })).body.order_id)).toMatchObject({ amount: 4800000 })
+    setNow('2027-01-07 08:00:00')
+    expect(await order((await book(b, { date: '2027-01-08' })).body.order_id)).toMatchObject({ amount: 6000 })
+  })
+  test('1일권은 14시 시작까지, 자정까지 잠금', async () => {
+    const h = (await t.call(null, 'GET', '/api/rooms/1?date=2027-01-07')).body.hours
+    expect(h[14].day_ok).toBe(true)
+    expect(h[15].day_ok).toBe(false)
+    expect((await book(a, { price_type: 'DAY', start_hour: 15 })).status).toBe(400)
+    const r = await book(a, { price_type: 'DAY', start_hour: 14 })
+    expect(await order(r.body.order_id)).toMatchObject({ amount: 30000 })
+    expect(await t.val('SELECT count(*) FROM slot_locks')).toBe(10)
+    expect((await book(b, { start_hour: 23, hours: 1 })).status).toBe(409)
+    expect((await book(b, { start_hour: 13, hours: 1 })).status).toBe(201)
+  })
+  test('운영시간과 휴무', async () => {
+    await t.call(admin, 'PUT', '/api/admin/settings', { OPEN_TIME: '09:00', CLOSE_TIME: '22:00' })
+    expect((await book(a, { start_hour: 8 })).status).toBe(409)
+    expect((await book(a, { start_hour: 21 })).status).toBe(409)
+    expect((await book(a, { price_type: 'DAY', start_hour: 13 })).status).toBe(201)
+    expect((await t.call(staff, 'POST', '/api/admin/closures', { space_id: 2, start_at: '2027-01-07 12:30:00', end_at: '2027-01-07 13:00:00' })).status).toBe(201)
+    expect((await book(a, { space_id: 2, start_hour: 11 })).status).toBe(409)
+    expect((await book(a, { space_id: 2, price_type: 'DAY', start_hour: 11 })).status).toBe(409)
+    expect((await book(a, { space_id: 2, start_hour: 10 })).status).toBe(201)
+  })
+  test('미확정 신청은 5건까지, 직원 대리 예약은 제한 없음', async () => {
+    for (let h = 10; h < 15; h++) expect((await book(a, { start_hour: h, hours: 1 })).status).toBe(201)
+    expect((await book(a, { start_hour: 15, hours: 1 })).status).toBe(409)
+    expect((await book(staff, { start_hour: 15, hours: 1 })).status).toBe(400)
+    expect((await book(staff, { start_hour: 15, hours: 1, user_id: 3 })).status).toBe(201)
+    expect(await t.val('SELECT count(*) FROM orders WHERE user_id = 3')).toBe(6)
+  })
+})
+
+describe('입금과 자동취소', () => {
+  test('1시간이 지나면 자동취소되고 자리가 풀림', async () => {
+    const id = (await book(a)).body.order_id
+    expect((await order(id)).due_at).toBe('2027-01-05 09:30:00')
+    setNow('2027-01-05 09:29:59'); await cron()
+    expect((await order(id)).status).toBe('PENDING')
+    setNow('2027-01-05 09:30:00')
+    expect((await t.call(a, 'POST', `/api/my/orders/${id}/claim`)).status).toBe(409)
+    await cron(); await cron()
+    expect((await order(id)).status).toBe('EXPIRED')
+    expect(await t.val('SELECT cancel_reason FROM bookings')).toBe('EXPIRED')
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'EXPIRED'`)).toBe(1)
+    expect((await book(b)).status).toBe(201)
+  })
+  test('이용 시작이 1시간 안쪽이면 시작 시각이 기한', async () => {
+    const id = (await book(a, { date: '2027-01-05', start_hour: 9 })).body.order_id
+    expect((await order(id)).due_at).toBe('2027-01-05 09:00:00')
+  })
+  test('입금했어요를 누르면 자동취소되지 않고 직원이 확인하면 확정', async () => {
+    const id = (await book(a)).body.order_id
+    expect((await t.call(b, 'POST', `/api/my/orders/${id}/claim`)).status).toBe(404)
+    expect((await t.call(a, 'POST', `/api/my/orders/${id}/claim`)).status).toBe(200)
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'DEPOSIT_CLAIMED'`)).toBeGreaterThanOrEqual(2)
+    setNow('2027-01-06 08:00:00'); await cron()
+    expect((await order(id)).status).toBe('CLAIMED')
+    expect((await t.call(a, 'POST', `/api/admin/orders/${id}/confirm`)).status).toBe(403)
+    const r = await Promise.all([t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`), t.call(admin, 'POST', `/api/admin/orders/${id}/confirm`)])
+    expect(r.map((x) => x.status).sort()).toEqual([200, 409])
+    expect(await t.val('SELECT status FROM bookings')).toBe('CONFIRMED')
+    expect(await t.val(`SELECT count(*) FROM audit_logs WHERE action = '입금확인'`)).toBe(1)
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'CONFIRMED'`)).toBe(1)
+  })
+  test('시작 전 알림은 확정 예약에 한 번만', async () => {
+    const id = (await book(a, { date: '2027-01-05', start_hour: 12 })).body.order_id
+    await t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`)
+    await cron()
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'START_SOON'`)).toBe(0)
+    setNow('2027-01-05 11:00:00'); await cron(); await cron()
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'START_SOON'`)).toBe(1)
+  })
+})
+
+describe('취소와 환불', () => {
+  const paid = async () => {
+    const id = (await book(a)).body.order_id // 1/7 10시 시작
+    await t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`)
+    return id as number
+  }
+  const cancel = (id: number, body: object) => t.call(a, 'POST', `/api/my/orders/${id}/cancel`, body)
+
+  test('입금 전 취소는 환불 없이 바로', async () => {
+    const id = (await book(a)).body.order_id
+    expect((await cancel(id, { expect_refund: false })).status).toBe(200)
+    expect((await order(id)).status).toBe('CANCELLED')
+    expect(await t.val('SELECT count(*) FROM slot_locks')).toBe(0)
+    expect((await cancel(id, { expect_refund: false })).status).toBe(409)
+  })
+  test('정확히 24시간 전까지 전액 환불, 계좌는 암호화', async () => {
+    const id = await paid()
+    setNow('2027-01-06 10:00:00')
+    expect((await cancel(id, { expect_refund: true })).status).toBe(400)
+    expect((await cancel(id, { expect_refund: true, ...ACC })).status).toBe(200)
+    expect((await order(id)).status).toBe('REFUND_WAIT')
+    expect(await t.val('SELECT amount FROM refunds')).toBe(6000)
+    expect(await t.val('SELECT account_enc FROM refunds')).not.toContain('123456789')
+    const rid = await t.val('SELECT refund_id FROM refunds')
+    expect((await t.call(staff, 'GET', `/api/admin/refunds/${rid}/account`)).body).toEqual({ bank_name: '국민', account_no: '123456789', holder_name: '홍길동' })
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/void`)).status).toBe(409)
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`)).status).toBe(200)
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`)).status).toBe(409)
+    expect((await order(id)).status).toBe('REFUNDED')
+    expect((await t.call(staff, 'GET', '/api/admin/dashboard')).body.summary).toMatchObject({ sales: 6000, refunds: 6000, refund_wait: 0 })
+  })
+  test('24시간이 안 남으면 환불 없음, 이용 시작 후에는 취소 불가', async () => {
+    const id = await paid()
+    setNow('2027-01-06 10:00:01')
+    expect((await cancel(id, { expect_refund: true, ...ACC })).status).toBe(409)
+    setNow('2027-01-07 10:00:00')
+    expect((await cancel(id, { expect_refund: false })).status).toBe(409)
+    setNow('2027-01-07 09:00:00')
+    expect((await cancel(id, { expect_refund: false })).status).toBe(200)
+    expect((await order(id)).status).toBe('PAID') // 매출로 남음
+    expect(await t.val('SELECT count(*) FROM refunds')).toBe(0)
+  })
+  test('입금했어요 뒤 취소는 환불대기, 입금이 없었으면 종료', async () => {
+    const id = (await book(a)).body.order_id
+    await t.call(a, 'POST', `/api/my/orders/${id}/claim`)
+    expect((await cancel(id, { expect_refund: true, ...ACC })).status).toBe(200)
+    const rid = await t.val('SELECT refund_id FROM refunds')
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/void`)).status).toBe(200)
+    expect((await order(id)).status).toBe('CANCELLED')
+  })
+  test('직원 취소 뒤 고객이 환불계좌 입력, 자동취소 뒤 입금된 건 환불 등록', async () => {
+    const id = await paid()
+    expect((await t.call(staff, 'POST', `/api/admin/orders/${id}/cancel`, { refund_amount: 99999 })).status).toBe(400)
+    expect((await t.call(staff, 'POST', `/api/admin/orders/${id}/cancel`, { refund_amount: 6000 })).status).toBe(200)
+    const rid = await t.val('SELECT refund_id FROM refunds')
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`)).status).toBe(409)
+    expect((await t.call(b, 'PUT', `/api/my/orders/${id}/refund-account`, ACC)).status).toBe(404)
+    expect((await t.call(a, 'PUT', `/api/my/orders/${id}/refund-account`, ACC)).status).toBe(200)
+
+    const id2 = (await book(b)).body.order_id
+    setNow('2027-01-05 10:00:00'); await cron()
+    expect((await t.call(staff, 'POST', `/api/admin/orders/${id2}/refund`, { refund_amount: 6000 })).status).toBe(200)
+    expect((await order(id2)).status).toBe('REFUND_WAIT')
+  })
+})
+
+describe('월 이용권', () => {
+  test('기간 겹침 차단, 등급이 다른 상품 거부, 동시 신청 1건', async () => {
+    const r = await Promise.all([pass(a), pass(b)])
+    expect(r.map((x) => x.status).sort()).toEqual([201, 409])
+    expect(await t.val('SELECT end_date FROM passes')).toBe('2027-02-09')
+    expect(await t.val('SELECT count(*) FROM pass_locks')).toBe(31)
+    expect((await pass(b, { start_date: '2027-02-09' })).status).toBe(409)
+    expect((await pass(b, { start_date: '2027-02-10', product_id: 2 })).status).toBe(201)
+    expect(await t.val('SELECT count(*) FROM pass_locks')).toBe(31 + 365)
+    expect((await pass(b, { space_id: 4 })).status).toBe(404)
+    const seats = (await t.call(null, 'GET', '/api/seats?start=2027-01-10&months=1')).body.list
+    expect(seats.map((s: any) => [s.space_id, s.taken])).toEqual([[3, 1], [4, 0]])
+  })
+  test('확정된 이용권은 고객이 취소할 수 없고 직원이 일부 환불 가능', async () => {
+    const id = (await pass(a)).body.order_id
+    await t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`)
+    expect(await t.val('SELECT status FROM passes')).toBe('ACTIVE')
+    expect((await t.call(a, 'POST', `/api/my/orders/${id}/cancel`, { expect_refund: true, ...ACC })).status).toBe(409)
+    expect((await t.call(staff, 'POST', `/api/admin/orders/${id}/cancel`, { refund_amount: 300000 })).status).toBe(200)
+    expect(await t.val('SELECT amount FROM refunds')).toBe(300000)
+    expect((await pass(b)).status).toBe(201)
+  })
+  test('만료 7일 전 알림은 9시 이후 한 번', async () => {
+    const id = (await pass(a, { start_date: '2027-01-05' })).body.order_id // 2/4 종료
+    await t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`)
+    const n = () => t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'PASS_ENDING'`)
+    setNow('2027-01-27 10:00:00'); await cron(); expect(await n()).toBe(0)
+    setNow('2027-01-28 08:59:00'); await cron(); expect(await n()).toBe(0)
+    setNow('2027-01-28 09:00:00'); await cron(); await cron(); expect(await n()).toBe(1)
+  })
+})
+
+describe('관리', () => {
+  test('사진은 형식을 검사하고, 공간 사진은 최종관리자만', async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+    expect((await t.call(staff, 'POST', '/api/admin/files/space', undefined, png)).status).toBe(403)
+    expect((await t.call(staff, 'POST', '/api/admin/files/popup', undefined, '<svg onload=alert(1)>')).status).toBe(400)
+    const r = await t.call(staff, 'POST', '/api/admin/files/popup', undefined, png)
+    expect(r.status).toBe(201)
+    const f = await t.call(null, 'GET', `/files/${r.body.path}`)
+    expect([f.status, f.headers.get('content-type')]).toEqual([200, 'image/png'])
+  })
+  test('팝업 링크와 표시 기간', async () => {
+    const p = { title: '오픈', start_at: '2027-01-05 00:00:00', end_at: '2027-01-06 00:00:00', sort_no: 1 }
+    for (const link_url of ['javascript:alert(1)', '//evil.com', 'http://a.com']) expect((await t.call(staff, 'POST', '/api/admin/popups', { ...p, link_url })).status).toBe(400)
+    expect((await t.call(staff, 'POST', '/api/admin/popups', { ...p, link_url: '/rooms' })).status).toBe(200)
+    expect((await t.call(null, 'GET', '/api/home')).body.popups).toHaveLength(1)
+    setNow('2027-01-06 00:00:00')
+    expect((await t.call(null, 'GET', '/api/home')).body.popups).toHaveLength(0)
+  })
+  test('등급·요금·공간 등록과 조회 화면 API', async () => {
+    expect((await t.call(admin, 'POST', '/api/admin/grades', { name: '창가석', sort_no: 2 })).status).toBe(200)
+    expect((await t.call(admin, 'POST', '/api/admin/grades', { name: '창가석', sort_no: 2 })).status).toBe(409)
+    expect((await t.call(admin, 'POST', '/api/admin/products', { grade_id: 1, name: '중복', months: 1, price: 1 })).status).toBe(409)
+    expect((await t.call(admin, 'POST', '/api/admin/spaces', { branch_id: 1, space_type: 'SEAT', name: '창가1', capacity: 1, grade_id: 3, sort_no: 1 })).status).toBe(201)
+    expect((await t.call(admin, 'PUT', '/api/admin/settings', { OPEN_TIME: '10:00', CLOSE_TIME: '09:00' })).status).toBe(400)
+    await book(a)
+    for (const p of ['orders?status=PENDING,CLAIMED&type=BOOKING&from=2027-01-07&to=2027-01-07&q=고객', 'passes?state=ENDING', 'refunds', 'closures', 'users?q=%25', 'notices', 'popups', 'products', 'spaces', 'audit', 'staff', 'calendar?from=2027-01-01&to=2027-01-31']) {
+      const r = await t.call(admin, 'GET', `/api/admin/${p}`)
+      expect([p, r.status]).toEqual([p, 200])
+      if (p.startsWith('orders')) expect(r.body.total).toBe(1)
+      if (p.startsWith('users')) expect(r.body.total).toBe(0) // %는 글자로 검색
+      if (p.startsWith('calendar')) expect(r.body.bookings).toHaveLength(1)
+    }
+  })
+})

@@ -1,0 +1,67 @@
+import { Hono } from 'hono'
+import { ApiError, type AppEnv } from '../env.ts'
+import { closeSession, currentUser, limitLogin, openSession } from '../lib/auth.ts'
+import { DUMMY_HASH, hashPassword, verifyPassword } from '../lib/crypto.ts'
+import { isUnique, one } from '../lib/db.ts'
+import { now } from '../lib/time.ts'
+import { email, password, phone, readBody, text } from '../lib/validate.ts'
+
+export const auth = new Hono<AppEnv>()
+
+auth.post('/signup', async (c) => {
+  await limitLogin(c, `ip:${c.req.header('cf-connecting-ip')}`)
+  const b = await readBody(c)
+  const mail = email(b), pw = password(b, 'password'), name = text(b, 'name', '이름', 50), tel = phone(b)
+  try {
+    const r = await c.env.DB.prepare(`INSERT INTO users (email, password_hash, name, phone, role, created_at) VALUES (?, ?, ?, ?, 'CUSTOMER', ?)`)
+      .bind(mail, await hashPassword(pw), name, tel, now()).run()
+    return c.json({ token: await openSession(c, r.meta.last_row_id) }, 201)
+  } catch (e) {
+    if (isUnique(e)) throw new ApiError(409, '이미 가입된 이메일입니다.')
+    throw e
+  }
+})
+
+auth.post('/login', async (c) => {
+  const b = await readBody(c)
+  const mail = String(b.email ?? '').trim().toLowerCase().slice(0, 200)
+  await limitLogin(c, `ip:${c.req.header('cf-connecting-ip')}`, `mail:${mail}`)
+  const u = await one<{ user_id: number; password_hash: string; status: string }>(c.env.DB, 'SELECT user_id, password_hash, status FROM users WHERE email = ?', mail)
+  const ok = await verifyPassword(String(b.password ?? '').slice(0, 100), u?.password_hash ?? DUMMY_HASH)
+  if (!u || !ok || u.status === 'LEFT') throw new ApiError(401, '이메일 또는 비밀번호가 맞지 않습니다.')
+  if (u.status === 'BLOCKED') throw new ApiError(403, '이용이 정지된 계정입니다. 직원에게 문의해 주세요.')
+  return c.json({ token: await openSession(c, u.user_id) })
+})
+
+auth.post('/logout', async (c) => {
+  await closeSession(c)
+  return c.json({ ok: true })
+})
+
+/** 로그인하지 않았으면 user가 null */
+auth.get('/me', async (c) => c.json({ user: await currentUser(c) }))
+
+auth.put('/me', async (c) => {
+  const u = await currentUser(c)
+  if (!u) throw new ApiError(401, '로그인이 필요합니다.')
+  const b = await readBody(c)
+  await c.env.DB.prepare('UPDATE users SET name = ?, phone = ? WHERE user_id = ?').bind(text(b, 'name', '이름', 50), phone(b), u.user_id).run()
+  return c.json({ ok: true })
+})
+
+/** 비밀번호 변경. 다른 기기의 로그인은 모두 해제한다 */
+auth.put('/me/password', async (c) => {
+  const u = await currentUser(c)
+  if (!u) throw new ApiError(401, '로그인이 필요합니다.')
+  await limitLogin(c, `pw:${u.user_id}`)
+  const b = await readBody(c)
+  const next = password(b, 'new_password')
+  const row = await one<{ password_hash: string }>(c.env.DB, 'SELECT password_hash FROM users WHERE user_id = ?', u.user_id)
+  if (!(await verifyPassword(String(b.password ?? '').slice(0, 100), row!.password_hash))) throw new ApiError(400, '현재 비밀번호가 맞지 않습니다.')
+  if (b.password === next) throw new ApiError(400, '현재와 다른 비밀번호를 입력해 주세요.')
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'N' WHERE user_id = ?`).bind(await hashPassword(next), u.user_id),
+    c.env.DB.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?').bind(u.user_id, c.get('tokenHash')),
+  ])
+  return c.json({ ok: true })
+})

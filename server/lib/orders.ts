@@ -1,0 +1,265 @@
+import { ApiError, type Ctx, type Env } from '../env.ts'
+import { activePromo, all, audit, getSettings, isUnique, notiStaff, notiUser, one, priceOf, run, runChecked, waiter } from './db.ts'
+import { addDays, addMinutes, dateRange, hourAt, now, passEndDate, toMs, today } from './time.ts'
+
+/** 예약 가능한 최대 기간과 고객 1명이 동시에 가질 수 있는 미확정 신청 수 (자리 독점 방지) */
+export const MAX_AHEAD_DAYS = 90
+export const MAX_UNPAID = 5
+
+export interface Space {
+  space_id: number; branch_id: number; space_type: 'ROOM' | 'SEAT'; name: string; capacity: number
+  hourly_price: number | null; day_price: number | null; grade_id: number | null
+  image_path: string | null; description: string | null; sort_no: number; use_yn: string
+}
+
+export interface OrderRow {
+  order_id: number; user_id: number; order_type: 'BOOKING' | 'PASS'; amount: number; status: string
+  confirmed_at: string | null; res_status: string; start_at: string; end_at: string; space_name: string
+}
+
+export type HourState = 'FREE' | 'BOOKED' | 'CLOSED' | 'PAST'
+
+const openHours = (s: Record<string, string>) => ({
+  open: parseInt(s.OPEN_TIME ?? '0', 10), close: parseInt(s.CLOSE_TIME ?? '24', 10),
+})
+
+export const findSpace = (db: D1Database, id: number, type: 'ROOM' | 'SEAT') => one<Space>(db,
+  `SELECT s.* FROM spaces s JOIN branches b ON b.branch_id = s.branch_id
+    WHERE s.space_id = ? AND s.space_type = ? AND s.use_yn = 'Y' AND b.use_yn = 'Y'`, id, type)
+
+/** 하루 24칸의 상태. 화면 표시와 예약 검사가 같은 함수를 쓴다 */
+export async function dayHours(db: D1Database, spaceId: number, date: string): Promise<HourState[]> {
+  const from = hourAt(date, 0), to = hourAt(date, 24)
+  const [locks, closures, settings] = await Promise.all([
+    all<{ slot_start: string }>(db, 'SELECT slot_start FROM slot_locks WHERE space_id = ? AND slot_start >= ? AND slot_start < ?', spaceId, from, to),
+    all<{ start_at: string; end_at: string }>(db, 'SELECT start_at, end_at FROM space_closures WHERE space_id = ? AND start_at < ? AND end_at > ?', spaceId, to, from),
+    getSettings(db),
+  ])
+  const booked = new Set(locks.map((l) => l.slot_start))
+  const { open, close } = openHours(settings)
+  const cur = now()
+  return Array.from({ length: 24 }, (_, h) => {
+    const s = hourAt(date, h), e = hourAt(date, h + 1)
+    if (s <= cur) return 'PAST'
+    if (h < open || h >= close || closures.some((c) => c.start_at < e && c.end_at > s)) return 'CLOSED'
+    return booked.has(s) ? 'BOOKED' : 'FREE'
+  })
+}
+
+/**
+ * 1일권을 팔 수 있는 시작 시각인지. 자정까지 시간제로 쓰는 값이 1일권보다 싸면 숨긴다.
+ * 1시간 3,000원·1일권 30,000원이면 15시부터 숨겨진다.
+ */
+export const dayPassOk = (s: Pick<Space, 'hourly_price' | 'day_price'>, startHour: number) =>
+  s.day_price !== null && (s.hourly_price ?? 0) * (24 - startHour) >= s.day_price
+
+async function beforeOrder(env: Env, wait: (p: Promise<unknown>) => void, userId: number, isStaff: boolean) {
+  await expireOrders(env, wait)
+  const settings = await getSettings(env.DB)
+  if (!settings.BANK_ACCOUNT) throw new ApiError(409, '입금 계좌가 아직 등록되지 않아 신청할 수 없습니다.')
+  if (!isStaff) {
+    const r = await one<{ n: number }>(env.DB, `SELECT count(*) n FROM orders WHERE user_id = ? AND status IN ('PENDING','CLAIMED')`, userId)
+    if (r!.n >= MAX_UNPAID) throw new ApiError(409, `입금 확인 전인 신청은 ${MAX_UNPAID}건까지 가능합니다.`)
+  }
+  return settings
+}
+
+function insertOrder(db: D1Database, userId: number, type: string, p: ReturnType<typeof priceOf>, promoId: number | null, depositor: string, due: string, at: string) {
+  return db.prepare(`INSERT INTO orders (user_id, order_type, list_amount, discount_amount, promo_id, amount, depositor_name, due_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(userId, type, p.list, p.discount, promoId, p.amount, depositor, due, at)
+}
+
+export interface BookingInput { spaceId: number; date: string; startHour: number; hours: number; priceType: 'HOUR' | 'DAY'; depositor: string }
+
+export async function createBooking(c: Ctx, userId: number, isStaff: boolean, b: BookingInput): Promise<number> {
+  const db = c.env.DB
+  const settings = await beforeOrder(c.env, waiter(c), userId, isStaff)
+  const day = today()
+  if (b.date < day || b.date > addDays(day, MAX_AHEAD_DAYS)) throw new ApiError(400, `예약은 오늘부터 ${MAX_AHEAD_DAYS}일 안의 날짜만 가능합니다.`)
+  const space = await findSpace(db, b.spaceId, 'ROOM')
+  if (!space) throw new ApiError(404, '예약할 수 없는 회의실입니다.')
+  if (b.priceType === 'DAY' && !dayPassOk(space, b.startHour)) throw new ApiError(400, '이 시각부터는 시간제가 더 저렴합니다. 시간제로 예약해 주세요.')
+
+  const endHour = b.priceType === 'DAY' ? 24 : b.startHour + b.hours
+  if (endHour > 24) throw new ApiError(400, '자정을 넘는 예약은 날짜를 나눠서 신청해 주세요.')
+  const states = (await dayHours(db, space.space_id, b.date)).slice(b.startHour, endHour)
+  // 1일권은 자정까지 잠그므로 운영 종료 뒤의 칸(CLOSED)도 섞일 수 있다. 시작 칸만 이용 가능하면 되고, 휴무는 아래에서 따로 막는다
+  if (states.includes('PAST')) throw new ApiError(400, '이미 지난 시간은 예약할 수 없습니다.')
+  if (states.includes('BOOKED')) throw new ApiError(409, '방금 다른 예약이 들어왔습니다. 다른 시간을 선택해 주세요.')
+  const { close } = openHours(settings)
+  if (states.some((s, i) => s === 'CLOSED' && !(b.priceType === 'DAY' && i > 0 && b.startHour + i >= close))) {
+    throw new ApiError(409, '운영시간이 아니거나 휴무·점검 중인 시간입니다.')
+  }
+
+  const at = now()
+  const start = hourAt(b.date, b.startHour), end = hourAt(b.date, endHour)
+  const slots = Array.from({ length: endHour - b.startHour }, (_, i) => hourAt(b.date, b.startHour + i))
+  const promo = await activePromo(db, day)
+  const price = priceOf(b.priceType === 'DAY' ? space.day_price! : space.hourly_price! * b.hours, promo)
+  const limit = addMinutes(at, Number(settings.DEPOSIT_DUE_HOURS) * 60)
+  const due = limit < start ? limit : start // 이용 시작이 더 빠르면 시작 시각까지
+
+  try {
+    const res = await db.batch([
+      insertOrder(db, userId, 'BOOKING', price, promo?.promo_id ?? null, b.depositor, due, at),
+      db.prepare(`INSERT INTO bookings (order_id, user_id, space_id, price_type, start_at, end_at, created_at)
+        VALUES (last_insert_rowid(), ?, ?, ?, ?, ?, ?)`).bind(userId, space.space_id, b.priceType, start, end, at),
+      db.prepare(`INSERT INTO slot_locks (space_id, slot_start, booking_id)
+        SELECT ?, value, last_insert_rowid() FROM json_each(?)`).bind(space.space_id, JSON.stringify(slots)),
+    ])
+    return res[0].meta.last_row_id
+  } catch (e) {
+    if (isUnique(e)) throw new ApiError(409, '방금 다른 예약이 들어왔습니다. 다른 시간을 선택해 주세요.')
+    throw e
+  }
+}
+
+export interface PassInput { spaceId: number; productId: number; startDate: string; depositor: string }
+
+export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: PassInput): Promise<number> {
+  const db = c.env.DB
+  const settings = await beforeOrder(c.env, waiter(c), userId, isStaff)
+  const day = today()
+  if (b.startDate < day || b.startDate > addDays(day, MAX_AHEAD_DAYS)) throw new ApiError(400, `시작일은 오늘부터 ${MAX_AHEAD_DAYS}일 안에서 선택해 주세요.`)
+  const space = await findSpace(db, b.spaceId, 'SEAT')
+  // 좌석 등급과 상품 등급이 다르면 결과가 없다
+  const product = space && await one<{ price: number; months: number }>(db,
+    `SELECT price, months FROM pass_products WHERE product_id = ? AND grade_id = ? AND use_yn = 'Y'`, b.productId, space.grade_id)
+  if (!space || !product) throw new ApiError(404, '신청할 수 없는 좌석 또는 이용권입니다.')
+
+  const end = passEndDate(b.startDate, product.months)
+  const closed = await one<{ start_at: string }>(db, 'SELECT start_at FROM space_closures WHERE space_id = ? AND start_at < ? AND end_at > ? ORDER BY start_at',
+    space.space_id, hourAt(end, 24), hourAt(b.startDate, 0))
+  if (closed) throw new ApiError(409, `이용 기간에 휴무·점검(${closed.start_at.slice(0, 10)})이 있어 신청할 수 없습니다.`)
+
+  const at = now()
+  const promo = await activePromo(db, day)
+  const due = addMinutes(at, Number(settings.DEPOSIT_DUE_HOURS) * 60)
+  try {
+    const res = await db.batch([
+      insertOrder(db, userId, 'PASS', priceOf(product.price, promo), promo?.promo_id ?? null, b.depositor, due, at),
+      db.prepare(`INSERT INTO passes (order_id, user_id, product_id, space_id, start_date, end_date, created_at)
+        VALUES (last_insert_rowid(), ?, ?, ?, ?, ?, ?)`).bind(userId, b.productId, space.space_id, b.startDate, end, at),
+      db.prepare(`INSERT INTO pass_locks (space_id, use_date, pass_id)
+        SELECT ?, value, last_insert_rowid() FROM json_each(?)`).bind(space.space_id, JSON.stringify(dateRange(b.startDate, end))),
+    ])
+    return res[0].meta.last_row_id
+  } catch (e) {
+    if (isUnique(e)) throw new ApiError(409, '선택한 기간에 이미 이용 중인 좌석입니다.')
+    throw e
+  }
+}
+
+/** 예약과 이용권을 한 모양으로 조회하는 공통 SQL */
+export const ORDER_SQL = `
+  SELECT o.order_id, o.user_id, o.order_type, o.list_amount, o.discount_amount, o.amount, o.depositor_name, o.status,
+         o.due_at, o.claimed_at, o.confirmed_at, o.created_at, u.name AS user_name, u.phone AS user_phone,
+         s.space_id, s.name AS space_name, s.image_path, b.price_type, pp.name AS product_name,
+         COALESCE(b.status, p.status) AS res_status,
+         COALESCE(b.start_at, p.start_date) AS start_at, COALESCE(b.end_at, p.end_date) AS end_at,
+         COALESCE(b.cancelled_at, p.cancelled_at) AS cancelled_at, COALESCE(b.cancel_reason, p.cancel_reason) AS cancel_reason,
+         r.refund_id, r.amount AS refund_amount, r.status AS refund_status, r.processed_at AS refunded_at,
+         (r.account_enc IS NOT NULL) AS has_account
+    FROM orders o
+    JOIN users u ON u.user_id = o.user_id
+    LEFT JOIN bookings b ON b.order_id = o.order_id
+    LEFT JOIN passes p ON p.order_id = o.order_id
+    LEFT JOIN pass_products pp ON pp.product_id = p.product_id
+    JOIN spaces s ON s.space_id = COALESCE(b.space_id, p.space_id)
+    LEFT JOIN refunds r ON r.order_id = o.order_id`
+
+export const findOrder = (db: D1Database, id: number) => one<OrderRow>(db, `${ORDER_SQL} WHERE o.order_id = ?`, id)
+
+export const describe = (o: OrderRow) =>
+  o.order_type === 'BOOKING' ? `${o.space_name} ${o.start_at.slice(0, 16)}` : `${o.space_name} ${o.start_at} ~ ${o.end_at}`
+
+/** 이용 시작까지 환불 기준시간 이상 남았는지 */
+export const refundable = (startAt: string, limitHours: number) => toMs(startAt) - toMs(now()) >= limitHours * 3600_000
+
+export interface CancelOption {
+  by: 'CUSTOMER' | 'ADMIN'
+  actorId: number
+  /** 0이면 환불 없음 */
+  refundAmount: number
+  account?: { bank: string; enc: string; holder: string } | null
+}
+
+/** 예약·이용권 취소. 조회한 상태(o.status) 그대로일 때만 처리된다 */
+export async function cancelOrder(c: Ctx, o: OrderRow, opt: CancelOption) {
+  const db = c.env.DB
+  const at = now()
+  const [table, lock, pk] = o.order_type === 'BOOKING' ? ['bookings', 'slot_locks', 'booking_id'] : ['passes', 'pass_locks', 'pass_id']
+  // 입금 완료 후 환불 없이 취소하면 주문은 PAID로 남아 매출에 포함된다
+  const next = opt.refundAmount > 0 ? 'REFUND_WAIT' : o.status === 'PAID' ? 'PAID' : 'CANCELLED'
+  const what = describe(o)
+  const stmts = [
+    db.prepare(`UPDATE ${table} SET status = 'CANCELLED', cancelled_at = ?, cancel_reason = ?
+      WHERE order_id = ? AND status <> 'CANCELLED' AND (SELECT status FROM orders WHERE order_id = ?) = ?`)
+      .bind(at, opt.by, o.order_id, o.order_id, o.status),
+    db.prepare('UPDATE orders SET status = ? WHERE order_id = ? AND changes() > 0').bind(next, o.order_id),
+    audit(db, opt.actorId, opt.by === 'ADMIN' ? '관리자취소' : '고객취소', 'orders', o.order_id, `${o.status} → ${next}, 환불 ${opt.refundAmount}원`),
+  ]
+  if (opt.refundAmount > 0) {
+    stmts.push(db.prepare(`INSERT INTO refunds (order_id, amount, bank_name, account_enc, holder_name, created_at)
+      SELECT ?, ?, ?, ?, ?, ? WHERE changes() > 0`)
+      .bind(o.order_id, opt.refundAmount, opt.account?.bank ?? null, opt.account?.enc ?? null, opt.account?.holder ?? null, at))
+  }
+  if (opt.by === 'ADMIN') {
+    const tail = opt.refundAmount > 0 ? ' 환불계좌를 입력해 주세요.' : ''
+    stmts.push(notiUser(db, o.user_id, 'CANCELLED', '예약이 취소되었습니다', `${what} 이용이 취소되었습니다.${tail}`))
+  } else if (opt.refundAmount > 0) {
+    stmts.push(notiStaff(db, 'CANCELLED', '환불 요청', `${what} 취소로 ${opt.refundAmount.toLocaleString('ko-KR')}원 환불이 필요합니다.`))
+  }
+  stmts.push(db.prepare(`DELETE FROM ${lock} WHERE ${pk} IN (SELECT ${pk} FROM ${table} WHERE order_id = ? AND status = 'CANCELLED')`).bind(o.order_id))
+  await runChecked(c, stmts)
+}
+
+/** 입금기한이 지난 PENDING 주문 자동취소. CLAIMED("입금했어요")는 대상이 아님 */
+export async function expireOrders(env: Env, wait: (p: Promise<unknown>) => void) {
+  const db = env.DB
+  const at = now()
+  const target = `SELECT order_id FROM orders WHERE status = 'PENDING' AND due_at <= ?1`
+  if (!(await one(db, `${target} LIMIT 1`, at))) return
+  const q = (sql: string) => db.prepare(sql).bind(at)
+  await run(env, wait, [
+    q(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)
+       SELECT o.user_id, 'EXPIRED', '입금기한이 지나 취소되었습니다', s.name || ' 신청이 자동 취소되었습니다. 이미 입금하셨다면 문의해 주세요.', ?1
+         FROM orders o LEFT JOIN bookings b ON b.order_id = o.order_id LEFT JOIN passes p ON p.order_id = o.order_id
+         JOIN spaces s ON s.space_id = COALESCE(b.space_id, p.space_id)
+        WHERE o.order_id IN (${target}) RETURNING noti_id, user_id, title, body`),
+    q(`DELETE FROM slot_locks WHERE booking_id IN (SELECT booking_id FROM bookings WHERE order_id IN (${target}))`),
+    q(`DELETE FROM pass_locks WHERE pass_id IN (SELECT pass_id FROM passes WHERE order_id IN (${target}))`),
+    q(`UPDATE bookings SET status = 'CANCELLED', cancelled_at = ?1, cancel_reason = 'EXPIRED' WHERE order_id IN (${target})`),
+    q(`UPDATE passes SET status = 'CANCELLED', cancelled_at = ?1, cancel_reason = 'EXPIRED' WHERE order_id IN (${target})`),
+    q(`UPDATE orders SET status = 'EXPIRED' WHERE status = 'PENDING' AND due_at <= ?1`),
+  ])
+}
+
+/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 지난 세션 정리 */
+export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
+  await expireOrders(env, wait)
+  const db = env.DB
+  const s = await getSettings(db)
+  const at = now()
+  const soon = addMinutes(at, Number(s.START_REMIND_MIN))
+  const cond = `b.status = 'CONFIRMED' AND b.reminded_at IS NULL AND b.start_at > ?1 AND b.start_at <= ?2`
+  const stmts = [
+    db.prepare(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)
+      SELECT b.user_id, 'START_SOON', '곧 이용 시간입니다', s.name || ' ' || substr(b.start_at, 12, 5) || ' 시작입니다. 출입 방법은 공지를 확인해 주세요.', ?1
+        FROM bookings b JOIN spaces s ON s.space_id = b.space_id WHERE ${cond} RETURNING noti_id, user_id, title, body`).bind(at, soon),
+    db.prepare(`UPDATE bookings AS b SET reminded_at = ?1 WHERE ${cond}`).bind(at, soon),
+    db.prepare('DELETE FROM user_sessions WHERE expires_at <= ?').bind(at),
+  ]
+  // 만료 예정 알림은 새벽에 울리지 않도록 9시 이후에만
+  if (at.slice(11, 13) >= '09') {
+    const last = addDays(at.slice(0, 10), Number(s.PASS_REMIND_DAYS))
+    const pc = `p.status = 'ACTIVE' AND p.reminded_at IS NULL AND p.end_date >= substr(?1, 1, 10) AND p.end_date <= ?2`
+    stmts.push(
+      db.prepare(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)
+        SELECT p.user_id, 'PASS_ENDING', '이용권이 곧 끝납니다', s.name || ' 이용권이 ' || p.end_date || '에 끝납니다. 계속 이용하려면 다시 신청해 주세요.', ?1
+          FROM passes p JOIN spaces s ON s.space_id = p.space_id WHERE ${pc} RETURNING noti_id, user_id, title, body`).bind(at, last),
+      db.prepare(`UPDATE passes AS p SET reminded_at = ?1 WHERE ${pc}`).bind(at, last),
+    )
+  }
+  await run(env, wait, stmts)
+}

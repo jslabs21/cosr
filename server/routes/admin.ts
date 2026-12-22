@@ -1,0 +1,480 @@
+import { Hono } from 'hono'
+import { ApiError, type AppEnv, type Ctx } from '../env.ts'
+import { requireRole } from '../lib/auth.ts'
+import { decryptAccount, encryptAccount, hashPassword, tempPassword } from '../lib/crypto.ts'
+import { all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
+import { cancelOrder, describe, expireOrders, findOrder, ORDER_SQL, refundable, type OrderRow } from '../lib/orders.ts'
+import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
+import { date, dateTime, email, idParam, int, optText, phone, readBody, text, yn, type Body } from '../lib/validate.ts'
+
+/** 직원·최종관리자 API. 최종관리자 전용은 라우트마다 owner를 붙인다 */
+export const admin = new Hono<AppEnv>()
+admin.use('*', requireRole('STAFF', 'ADMIN'))
+const owner = requireRole('ADMIN')
+const uid = (c: Ctx) => c.get('user').user_id
+const PAGE = 30
+
+/** 목록 + 전체 건수. 정렬은 sql 안에 포함 */
+async function paged(c: Ctx, sql: string, ...args: (string | number | null)[]) {
+  const page = Math.max(1, Math.trunc(Number(c.req.query('page'))) || 1)
+  const [list, cnt] = await Promise.all([
+    all(c.env.DB, `${sql} LIMIT ${PAGE} OFFSET ${(page - 1) * PAGE}`, ...args),
+    one<{ n: number }>(c.env.DB, `SELECT count(*) n FROM (${sql})`, ...args),
+  ])
+  return c.json({ list, total: cnt!.n, page, size: PAGE })
+}
+const like = (c: Ctx) => `%${(c.req.query('q') ?? '').trim().replace(/[\\%_]/g, '\\$&')}%`
+
+// ── 대시보드 ─────────────────────────────────────────
+admin.get('/dashboard', async (c) => {
+  await expireOrders(c.env, waiter(c))
+  const db = c.env.DB, day = today(), month = day.slice(0, 7)
+  const [sum, todayList] = await Promise.all([
+    one(db, `SELECT
+      (SELECT count(*) FROM bookings WHERE status = 'CONFIRMED' AND start_at >= ?1 AND start_at < ?2) AS today_bookings,
+      (SELECT count(*) FROM orders WHERE status = 'CLAIMED') AS claimed,
+      (SELECT count(*) FROM orders WHERE status = 'PENDING') AS pending,
+      (SELECT count(*) FROM refunds WHERE status = 'WAIT') AS refund_wait,
+      (SELECT count(*) FROM passes WHERE status = 'ACTIVE' AND start_date <= ?3 AND end_date >= ?3) AS active_passes,
+      (SELECT COALESCE(sum(amount), 0) FROM orders WHERE confirmed_at LIKE ?4) AS sales,
+      (SELECT COALESCE(sum(r.amount), 0) FROM refunds r JOIN orders o ON o.order_id = r.order_id
+        WHERE r.status = 'DONE' AND r.processed_at LIKE ?4 AND o.confirmed_at IS NOT NULL) AS refunds`,
+      hourAt(day, 0), hourAt(day, 24), day, `${month}%`),
+    all(db, `${ORDER_SQL} WHERE b.status <> 'CANCELLED' AND b.start_at >= ? AND b.start_at < ? ORDER BY b.start_at`, hourAt(day, 0), hourAt(day, 24)),
+  ])
+  return c.json({ today: day, summary: sum, today_list: todayList })
+})
+
+// ── 예약·입금·환불 ───────────────────────────────────
+admin.get('/orders', async (c) => {
+  await expireOrders(c.env, waiter(c))
+  const w: string[] = [], a: (string | number)[] = []
+  const status = c.req.query('status'), type = c.req.query('type'), from = c.req.query('from'), to = c.req.query('to')
+  if (status) { w.push(`o.status IN (SELECT value FROM json_each(?))`); a.push(JSON.stringify(status.split(','))) }
+  if (type) { w.push('o.order_type = ?'); a.push(type) }
+  if (isDate(from)) { w.push('COALESCE(b.start_at, p.start_date) >= ?'); a.push(from) }
+  if (isDate(to)) { w.push('COALESCE(b.start_at, p.start_date) < ?'); a.push(addDays(to, 1)) }
+  if (c.req.query('q')) {
+    w.push(`(u.name LIKE ? ESCAPE '\\' OR o.depositor_name LIKE ? ESCAPE '\\' OR u.phone LIKE ? ESCAPE '\\')`)
+    a.push(like(c), like(c), like(c))
+  }
+  const sort = c.req.query('sort') === 'oldest' ? 'COALESCE(o.claimed_at, o.created_at)' : 'o.order_id DESC'
+  return paged(c, `${ORDER_SQL} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ${sort}`, ...a)
+})
+
+const theOrder = async (c: Ctx): Promise<OrderRow> => {
+  const o = await findOrder(c.env.DB, idParam(c))
+  if (!o) throw new ApiError(404, '주문을 찾을 수 없습니다.')
+  return o
+}
+
+admin.get('/orders/:id', async (c) => {
+  const o = await theOrder(c)
+  const s = await getSettings(c.env.DB)
+  return c.json({ order: o, refund_default: o.order_type === 'BOOKING' && o.status === 'PAID' && refundable(o.start_at, Number(s.REFUND_LIMIT_HOURS)) })
+})
+
+/** 입금 확인 → 예약 확정 */
+admin.post('/orders/:id/confirm', async (c) => {
+  const o = await theOrder(c)
+  const db = c.env.DB
+  const [table, to] = o.order_type === 'BOOKING' ? ['bookings', 'CONFIRMED'] : ['passes', 'ACTIVE']
+  await runChecked(c, [
+    db.prepare(`UPDATE orders SET status = 'PAID', confirmed_by = ?, confirmed_at = ? WHERE order_id = ? AND status IN ('PENDING','CLAIMED')`).bind(uid(c), now(), o.order_id),
+    db.prepare(`UPDATE ${table} SET status = '${to}' WHERE order_id = ? AND status = 'HOLD' AND changes() > 0`).bind(o.order_id),
+    audit(db, uid(c), '입금확인', 'orders', o.order_id, `${o.status} → PAID, ${o.amount}원`),
+    notiUser(db, o.user_id, 'CONFIRMED', '입금이 확인되었습니다', `${describe(o)} 이용이 확정되었습니다.`),
+  ])
+  return c.json({ ok: true })
+})
+
+/** 직원 취소. refund_amount가 0이면 환불 없이 취소 */
+admin.post('/orders/:id/cancel', async (c) => {
+  const o = await theOrder(c)
+  const refund = int(await readBody(c), 'refund_amount', '환불 금액', 0, o.amount)
+  if (o.res_status === 'CANCELLED') throw new ApiError(409, '이미 취소된 신청입니다.')
+  if (o.status === 'PENDING' && refund > 0) throw new ApiError(400, '입금 전 신청은 환불할 금액이 없습니다.')
+  await cancelOrder(c, o, { by: 'ADMIN', actorId: uid(c), refundAmount: refund })
+  return c.json({ ok: true })
+})
+
+/** 이미 취소된 주문의 환불 등록 (자동취소된 뒤 입금이 들어온 경우 등) */
+admin.post('/orders/:id/refund', async (c) => {
+  const o = await theOrder(c)
+  const amount = int(await readBody(c), 'refund_amount', '환불 금액', 1, o.amount)
+  if (o.res_status !== 'CANCELLED' || !['EXPIRED', 'CANCELLED', 'PAID'].includes(o.status)) throw new ApiError(409, '취소된 신청만 환불을 등록할 수 있습니다.')
+  const db = c.env.DB
+  await runChecked(c, [
+    db.prepare(`UPDATE orders SET status = 'REFUND_WAIT' WHERE order_id = ? AND status = ?`).bind(o.order_id, o.status),
+    db.prepare('INSERT INTO refunds (order_id, amount, created_at) SELECT ?, ?, ? WHERE changes() > 0').bind(o.order_id, amount, now()),
+    audit(db, uid(c), '환불등록', 'orders', o.order_id, `${o.status} → REFUND_WAIT, ${amount}원`),
+    notiUser(db, o.user_id, 'CANCELLED', '환불계좌를 입력해 주세요', `${describe(o)} 환불을 위해 계좌를 입력해 주세요.`),
+  ])
+  return c.json({ ok: true })
+})
+
+admin.get('/refunds', async (c) => {
+  const status = c.req.query('status') === 'DONE' ? 'DONE' : 'WAIT'
+  return paged(c, `${ORDER_SQL} WHERE r.status = ? ORDER BY r.refund_id DESC`, status)
+})
+
+const theRefund = async (c: Ctx) => {
+  const r = await one<{ refund_id: number; order_id: number; amount: number; bank_name: string | null; account_enc: string | null; holder_name: string | null; status: string }>(
+    c.env.DB, 'SELECT * FROM refunds WHERE refund_id = ?', idParam(c))
+  if (!r) throw new ApiError(404, '환불 내역을 찾을 수 없습니다.')
+  return r
+}
+
+/** 환불계좌는 볼 때만 복호화하고, 누가 봤는지 남긴다 */
+admin.get('/refunds/:id/account', async (c) => {
+  const r = await theRefund(c)
+  if (!r.account_enc) return c.json({ bank_name: null, account_no: null, holder_name: null })
+  const no = await decryptAccount(r.account_enc, c.env.ACCOUNT_KEY)
+  await c.env.DB.prepare(`INSERT INTO audit_logs (user_id, action, target_table, target_id, created_at) VALUES (?, '환불계좌조회', 'refunds', ?, ?)`)
+    .bind(uid(c), String(r.refund_id), now()).run()
+  return c.json({ bank_name: r.bank_name, account_no: no, holder_name: r.holder_name })
+})
+
+/** 고객이 전화 등으로 알려 준 계좌를 직원이 대신 입력 */
+admin.put('/refunds/:id/account', async (c) => {
+  const r = await theRefund(c)
+  const b = await readBody(c)
+  const no = text(b, 'account_no', '계좌번호', 30).replace(/[\s-]/g, '')
+  if (!/^\d{6,20}$/.test(no)) throw new ApiError(400, '계좌번호는 숫자로 입력해 주세요.')
+  await runChecked(c, [
+    c.env.DB.prepare(`UPDATE refunds SET bank_name = ?, account_enc = ?, holder_name = ? WHERE refund_id = ? AND status = 'WAIT'`)
+      .bind(text(b, 'bank_name', '은행', 30), await encryptAccount(no, c.env.ACCOUNT_KEY), text(b, 'holder_name', '예금주', 30), r.refund_id),
+    audit(c.env.DB, uid(c), '환불계좌입력', 'refunds', r.refund_id),
+  ])
+  return c.json({ ok: true })
+})
+
+/** 송금을 마친 뒤 완료 처리 */
+admin.post('/refunds/:id/done', async (c) => {
+  const r = await theRefund(c)
+  if (!r.account_enc) throw new ApiError(409, '환불계좌가 아직 입력되지 않았습니다.')
+  const db = c.env.DB
+  const o = (await findOrder(db, r.order_id))!
+  await runChecked(c, [
+    db.prepare(`UPDATE refunds SET status = 'DONE', processed_by = ?, processed_at = ? WHERE refund_id = ? AND status = 'WAIT'`).bind(uid(c), now(), r.refund_id),
+    db.prepare(`UPDATE orders SET status = 'REFUNDED' WHERE order_id = ? AND changes() > 0`).bind(r.order_id),
+    audit(db, uid(c), '환불완료', 'refunds', r.refund_id, `주문 ${r.order_id}, ${r.amount}원`),
+    notiUser(db, o.user_id, 'REFUNDED', '환불이 완료되었습니다', `${describe(o)} 건 ${r.amount.toLocaleString('ko-KR')}원을 보냈습니다.`),
+  ])
+  return c.json({ ok: true })
+})
+
+/** 통장에 입금이 없었던 건. 직원이 입금을 확인한 적 없는 주문만 가능 */
+admin.post('/refunds/:id/void', async (c) => {
+  const r = await theRefund(c)
+  const db = c.env.DB
+  const o = (await findOrder(db, r.order_id))!
+  if (o.confirmed_at) throw new ApiError(409, '입금이 확인된 주문은 환불해야 합니다.')
+  await runChecked(c, [
+    db.prepare(`DELETE FROM refunds WHERE refund_id = ? AND status = 'WAIT'`).bind(r.refund_id),
+    db.prepare(`UPDATE orders SET status = 'CANCELLED' WHERE order_id = ? AND changes() > 0`).bind(r.order_id),
+    audit(db, uid(c), '입금없음종료', 'orders', r.order_id, `환불 ${r.amount}원 취소`),
+    notiUser(db, o.user_id, 'CANCELLED', '입금 내역이 없어 종료했습니다', `${describe(o)} 건의 입금이 확인되지 않아 환불 없이 취소로 마쳤습니다.`),
+  ])
+  return c.json({ ok: true })
+})
+
+// ── 달력 ─────────────────────────────────────────────
+admin.get('/calendar', async (c) => {
+  const from = c.req.query('from'), to = c.req.query('to')
+  if (!isDate(from) || !isDate(to) || to > addDays(from, 45)) throw new ApiError(400, '조회 기간을 확인해 주세요.')
+  const end = addDays(to, 1)
+  const [bookings, closures] = await Promise.all([
+    all(c.env.DB, `${ORDER_SQL} WHERE b.status <> 'CANCELLED' AND b.start_at >= ? AND b.start_at < ? ORDER BY b.start_at, s.sort_no`, from, end),
+    all(c.env.DB, `SELECT x.*, s.name AS space_name FROM space_closures x JOIN spaces s ON s.space_id = x.space_id WHERE x.start_at < ? AND x.end_at > ? ORDER BY x.start_at`, `${end} 00:00:00`, `${from} 00:00:00`),
+  ])
+  return c.json({ bookings, closures })
+})
+
+// ── 월 이용권 ────────────────────────────────────────
+admin.get('/passes', async (c) => {
+  const day = today(), soon = addDays(day, Number((await getSettings(c.env.DB)).PASS_REMIND_DAYS))
+  const conds: Record<string, string> = {
+    ACTIVE: `p.status = 'ACTIVE' AND p.end_date >= '${day}'`,
+    ENDING: `p.status = 'ACTIVE' AND p.end_date BETWEEN '${day}' AND '${soon}'`,
+    ENDED: `p.status = 'ACTIVE' AND p.end_date < '${day}'`,
+    HOLD: `p.status = 'HOLD'`,
+    CANCELLED: `p.status = 'CANCELLED'`,
+  }
+  const cond = conds[c.req.query('state') ?? ''] ?? '1 = 1'
+  return paged(c, `${ORDER_SQL} WHERE o.order_type = 'PASS' AND ${cond} ORDER BY p.end_date, o.order_id`)
+})
+
+// ── 공간·등급·요금 ───────────────────────────────────
+admin.get('/spaces', async (c) => {
+  const db = c.env.DB
+  const [list, grades, branches] = await Promise.all([
+    all(db, `SELECT s.*, g.name AS grade_name, b.name AS branch_name FROM spaces s JOIN branches b ON b.branch_id = s.branch_id
+      LEFT JOIN seat_grades g ON g.grade_id = s.grade_id ORDER BY s.space_type, s.sort_no, s.space_id`),
+    all(db, 'SELECT * FROM seat_grades ORDER BY sort_no, grade_id'),
+    all(db, 'SELECT * FROM branches ORDER BY branch_id'),
+  ])
+  return c.json({ list, grades, branches })
+})
+
+async function spaceValues(c: Ctx, b: Body) {
+  const room = b.space_type === 'ROOM'
+  if (!room && b.space_type !== 'SEAT') throw new ApiError(400, '공간 종류를 선택해 주세요.')
+  const v = [
+    int(b, 'branch_id', '지점', 1), room ? 'ROOM' : 'SEAT', text(b, 'name', '공간명', 50), int(b, 'capacity', '정원', 1, 1000),
+    room ? int(b, 'hourly_price', '시간당 요금') : null,
+    room && b.day_price !== null && b.day_price !== undefined ? int(b, 'day_price', '1일권 요금') : null,
+    room ? null : int(b, 'grade_id', '좌석 등급', 1),
+    imagePath(b, 'space'), optText(b, 'description', '설명', 500), int(b, 'sort_no', '정렬순서', 0, 9999), yn(b, 'use_yn'),
+  ]
+  if (!(await one(c.env.DB, 'SELECT 1 FROM branches WHERE branch_id = ?', v[0]))) throw new ApiError(400, '지점을 확인해 주세요.')
+  if (!room && !(await one(c.env.DB, 'SELECT 1 FROM seat_grades WHERE grade_id = ?', v[6]))) throw new ApiError(400, '좌석 등급을 확인해 주세요.')
+  return v
+}
+
+function imagePath(b: Body, kind: 'space' | 'popup'): string | null {
+  const v = optText(b, 'image_path', '사진', 200)
+  if (v && !new RegExp(`^${kind}/[0-9a-f-]{36}\\.(webp|jpg|png)$`).test(v)) throw new ApiError(400, '사진을 다시 올려 주세요.')
+  return v
+}
+
+admin.post('/spaces', owner, async (c) => {
+  const v = await spaceValues(c, await readBody(c))
+  await runChecked(c, [
+    c.env.DB.prepare(`INSERT INTO spaces (branch_id, space_type, name, capacity, hourly_price, day_price, grade_id, image_path, description, sort_no, use_yn)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...v),
+    audit(c.env.DB, uid(c), '공간등록', 'spaces', String(v[2])),
+  ])
+  return c.json({ ok: true }, 201)
+})
+
+admin.put('/spaces/:id', owner, async (c) => {
+  const id = idParam(c), v = await spaceValues(c, await readBody(c))
+  const old = await one<{ space_type: string }>(c.env.DB, 'SELECT space_type FROM spaces WHERE space_id = ?', id)
+  if (!old) throw new ApiError(404, '공간을 찾을 수 없습니다.')
+  if (old.space_type !== v[1]) throw new ApiError(400, '공간 종류는 바꿀 수 없습니다. 새로 등록해 주세요.')
+  await runChecked(c, [
+    c.env.DB.prepare(`UPDATE spaces SET branch_id = ?, space_type = ?, name = ?, capacity = ?, hourly_price = ?, day_price = ?, grade_id = ?,
+      image_path = ?, description = ?, sort_no = ?, use_yn = ? WHERE space_id = ?`).bind(...v, id),
+    audit(c.env.DB, uid(c), '공간수정', 'spaces', id, `시간당 ${v[4] ?? '-'}, 1일권 ${v[5] ?? '-'}, 사용 ${v[10]}`),
+  ])
+  return c.json({ ok: true })
+})
+
+admin.post('/grades', owner, async (c) => saveGrade(c, null))
+admin.put('/grades/:id', owner, async (c) => saveGrade(c, idParam(c)))
+async function saveGrade(c: Ctx, id: number | null) {
+  const b = await readBody(c)
+  const v = [text(b, 'name', '등급명', 50), int(b, 'sort_no', '정렬순서', 0, 9999), yn(b, 'use_yn')]
+  const db = c.env.DB
+  try {
+    await runChecked(c, [
+      id ? db.prepare('UPDATE seat_grades SET name = ?, sort_no = ?, use_yn = ? WHERE grade_id = ?').bind(...v, id)
+        : db.prepare('INSERT INTO seat_grades (name, sort_no, use_yn) VALUES (?, ?, ?)').bind(...v),
+      audit(db, uid(c), id ? '등급수정' : '등급등록', 'seat_grades', id ?? String(v[0])),
+    ])
+  } catch (e) {
+    if (isUnique(e)) throw new ApiError(409, '이미 있는 등급명입니다.')
+    throw e
+  }
+  return c.json({ ok: true })
+}
+
+admin.get('/products', async (c) => c.json({
+  list: await all(c.env.DB, `SELECT p.*, g.name AS grade_name FROM pass_products p JOIN seat_grades g ON g.grade_id = p.grade_id ORDER BY g.sort_no, p.months, p.product_id`),
+}))
+admin.post('/products', owner, async (c) => saveProduct(c, null))
+admin.put('/products/:id', owner, async (c) => saveProduct(c, idParam(c)))
+async function saveProduct(c: Ctx, id: number | null) {
+  const b = await readBody(c), db = c.env.DB
+  const grade = int(b, 'grade_id', '좌석 등급', 1), months = int(b, 'months', '개월수', 1, 24)
+  if (!(await one(db, 'SELECT 1 FROM seat_grades WHERE grade_id = ?', grade))) throw new ApiError(400, '좌석 등급을 확인해 주세요.')
+  const v = [grade, text(b, 'name', '상품명', 50), months, int(b, 'price', '요금'), yn(b, 'use_yn')]
+  try {
+    await runChecked(c, [
+      id ? db.prepare('UPDATE pass_products SET grade_id = ?, name = ?, months = ?, price = ?, use_yn = ? WHERE product_id = ?').bind(...v, id)
+        : db.prepare('INSERT INTO pass_products (grade_id, name, months, price, use_yn) VALUES (?, ?, ?, ?, ?)').bind(...v),
+      audit(db, uid(c), id ? '이용권요금수정' : '이용권요금등록', 'pass_products', id ?? String(v[1]), `${v[1]} ${v[3]}원`),
+    ])
+  } catch (e) {
+    if (isUnique(e)) throw new ApiError(409, '같은 등급과 개월수로 판매 중인 요금이 이미 있습니다.')
+    throw e
+  }
+  return c.json({ ok: true })
+}
+
+// ── 휴무·점검 ────────────────────────────────────────
+admin.get('/closures', async (c) => paged(c, `SELECT x.*, s.name AS space_name FROM space_closures x JOIN spaces s ON s.space_id = x.space_id ORDER BY x.start_at DESC`))
+admin.post('/closures', async (c) => {
+  const b = await readBody(c), db = c.env.DB
+  const space = int(b, 'space_id', '공간', 1), start = dateTime(b, 'start_at', '시작'), end = dateTime(b, 'end_at', '종료')
+  if (end <= start) throw new ApiError(400, '종료 일시는 시작보다 뒤여야 합니다.')
+  if (!(await one(db, 'SELECT 1 FROM spaces WHERE space_id = ?', space))) throw new ApiError(400, '공간을 확인해 주세요.')
+  await runChecked(c, [
+    db.prepare('INSERT INTO space_closures (space_id, start_at, end_at, reason) VALUES (?, ?, ?, ?)').bind(space, start, end, optText(b, 'reason', '사유', 200)),
+    audit(db, uid(c), '휴무등록', 'space_closures', space, `${start} ~ ${end}`),
+  ])
+  // 이미 잡힌 예약은 자동으로 취소하지 않고 건수를 알려 준다
+  const n = await one<{ n: number }>(db, `SELECT
+    (SELECT count(*) FROM bookings WHERE space_id = ?1 AND status <> 'CANCELLED' AND start_at < ?3 AND end_at > ?2) +
+    (SELECT count(*) FROM passes WHERE space_id = ?1 AND status <> 'CANCELLED' AND start_date || ' 00:00:00' < ?3 AND end_date || ' 24:00:00' > ?2) AS n`, space, start, end)
+  return c.json({ overlapped: n!.n }, 201)
+})
+admin.delete('/closures/:id', async (c) => {
+  await runChecked(c, [
+    c.env.DB.prepare('DELETE FROM space_closures WHERE closure_id = ?').bind(idParam(c)),
+    audit(c.env.DB, uid(c), '휴무삭제', 'space_closures', idParam(c)),
+  ])
+  return c.json({ ok: true })
+})
+
+// ── 고객·직원 ────────────────────────────────────────
+const USER_COLS = 'user_id, email, name, phone, role, status, must_change_pw, created_at'
+admin.get('/users', async (c) => paged(c, `SELECT ${USER_COLS} FROM users WHERE role = 'CUSTOMER'
+  AND (name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\' OR phone LIKE ?1 ESCAPE '\\') ORDER BY user_id DESC`, like(c)))
+admin.get('/staff', owner, async (c) => c.json({ list: await all(c.env.DB, `SELECT ${USER_COLS} FROM users WHERE role IN ('STAFF','ADMIN') ORDER BY role, user_id`) }))
+
+admin.post('/staff', owner, async (c) => {
+  const b = await readBody(c), pw = tempPassword()
+  const mail = email(b)
+  try {
+    await runChecked(c, [
+      c.env.DB.prepare(`INSERT INTO users (email, password_hash, name, phone, role, must_change_pw, created_at) VALUES (?, ?, ?, ?, 'STAFF', 'Y', ?)`)
+        .bind(mail, await hashPassword(pw), text(b, 'name', '이름', 50), phone(b), now()),
+      audit(c.env.DB, uid(c), '직원등록', 'users', mail),
+    ])
+  } catch (e) {
+    if (isUnique(e)) throw new ApiError(409, '이미 가입된 이메일입니다.')
+    throw e
+  }
+  return c.json({ temp_password: pw }, 201)
+})
+
+/** 직원은 고객만, 최종관리자는 고객과 직원을 관리. 최종관리자 계정은 대상이 아님 */
+async function targetUser(c: Ctx): Promise<number> {
+  const id = idParam(c)
+  const t = await one<{ role: string }>(c.env.DB, 'SELECT role FROM users WHERE user_id = ?', id)
+  const roles = c.get('user').role === 'ADMIN' ? ['CUSTOMER', 'STAFF'] : ['CUSTOMER']
+  if (!t || !roles.includes(t.role)) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
+  return id
+}
+
+admin.put('/users/:id/status', async (c) => {
+  const id = await targetUser(c), db = c.env.DB
+  const st = (await readBody(c)).status === 'BLOCKED' ? 'BLOCKED' : 'ACTIVE'
+  await runChecked(c, [
+    db.prepare(`UPDATE users SET status = ? WHERE user_id = ? AND status <> 'LEFT'`).bind(st, id),
+    audit(db, uid(c), st === 'BLOCKED' ? '이용정지' : '정지해제', 'users', id),
+    db.prepare(`DELETE FROM user_sessions WHERE user_id = ? AND ? = 'BLOCKED'`).bind(id, st),
+  ])
+  return c.json({ ok: true })
+})
+
+admin.post('/users/:id/temp-password', async (c) => {
+  const id = await targetUser(c), db = c.env.DB, pw = tempPassword()
+  await runChecked(c, [
+    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y' WHERE user_id = ? AND status <> 'LEFT'`).bind(await hashPassword(pw), id),
+    audit(db, uid(c), '임시비밀번호발급', 'users', id),
+    db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id),
+  ])
+  return c.json({ temp_password: pw })
+})
+
+// ── 공지·팝업 ────────────────────────────────────────
+admin.get('/notices', async (c) => paged(c, `SELECT n.*, u.name AS writer FROM notices n JOIN users u ON u.user_id = n.created_by ORDER BY n.notice_id DESC`))
+admin.post('/notices', async (c) => saveNotice(c, null))
+admin.put('/notices/:id', async (c) => saveNotice(c, idParam(c)))
+async function saveNotice(c: Ctx, id: number | null) {
+  const b = await readBody(c), db = c.env.DB
+  const v = [text(b, 'title', '제목', 100), text(b, 'content', '내용', 5000), yn(b, 'pin_yn', 'N'), yn(b, 'use_yn')]
+  await runChecked(c, [
+    id ? db.prepare('UPDATE notices SET title = ?, content = ?, pin_yn = ?, use_yn = ? WHERE notice_id = ?').bind(...v, id)
+      : db.prepare('INSERT INTO notices (title, content, pin_yn, use_yn, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(...v, uid(c), now()),
+    audit(db, uid(c), id ? '공지수정' : '공지등록', 'notices', id ?? String(v[0])),
+  ])
+  return c.json({ ok: true })
+}
+
+admin.get('/popups', async (c) => c.json({ list: await all(c.env.DB, 'SELECT * FROM popups ORDER BY use_yn DESC, sort_no, popup_id DESC') }))
+admin.post('/popups', async (c) => savePopup(c, null))
+admin.put('/popups/:id', async (c) => savePopup(c, idParam(c)))
+async function savePopup(c: Ctx, id: number | null) {
+  const b = await readBody(c), db = c.env.DB
+  const link = optText(b, 'link_url', '링크', 500)
+  // javascript: 같은 주소와 //다른사이트 형태를 막는다
+  if (link && !/^https:\/\/[^\s]+$/.test(link) && !/^\/(?![/\\])[^\s]*$/.test(link)) throw new ApiError(400, '링크는 https:// 또는 /로 시작해야 합니다.')
+  const start = dateTime(b, 'start_at', '시작'), end = b.end_at ? dateTime(b, 'end_at', '종료') : null
+  if (end && end <= start) throw new ApiError(400, '종료 일시는 시작보다 뒤여야 합니다.')
+  const v = [text(b, 'title', '제목', 100), optText(b, 'content', '내용', 1000), imagePath(b, 'popup'), link, start, end, int(b, 'sort_no', '정렬순서', 0, 9999), yn(b, 'use_yn')]
+  await runChecked(c, [
+    id ? db.prepare('UPDATE popups SET title = ?, content = ?, image_path = ?, link_url = ?, start_at = ?, end_at = ?, sort_no = ?, use_yn = ? WHERE popup_id = ?').bind(...v, id)
+      : db.prepare('INSERT INTO popups (title, content, image_path, link_url, start_at, end_at, sort_no, use_yn, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(...v, now()),
+    audit(db, uid(c), id ? '팝업수정' : '팝업등록', 'popups', id ?? String(v[0])),
+  ])
+  return c.json({ ok: true })
+}
+
+/** 사진 올리기. 화면에서 WebP로 줄여 보내고, 서버는 파일 앞부분(매직 넘버)으로 형식을 확인한다 */
+admin.post('/files/:kind', async (c) => {
+  const kind = c.req.param('kind')
+  if (kind !== 'space' && kind !== 'popup') throw new ApiError(404, '없는 주소입니다.')
+  if (kind === 'space' && c.get('user').role !== 'ADMIN') throw new ApiError(403, '공간 사진은 최종관리자만 올릴 수 있습니다.')
+  const buf = new Uint8Array(await c.req.arrayBuffer())
+  if (buf.length > 5 * 1024 * 1024) throw new ApiError(413, '사진은 5MB까지 올릴 수 있습니다.')
+  const ascii = (a: number, z: number) => String.fromCharCode(...buf.slice(a, z))
+  const ext = ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP' ? 'webp'
+    : buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff ? 'jpg'
+    : buf[0] === 0x89 && ascii(1, 4) === 'PNG' ? 'png' : null
+  if (!ext) throw new ApiError(400, '사진 파일(JPG, PNG, WebP)만 올릴 수 있습니다.')
+  const path = `${kind}/${crypto.randomUUID()}.${ext}`
+  await c.env.FILES.put(path, buf, { httpMetadata: { contentType: ext === 'jpg' ? 'image/jpeg' : `image/${ext}` } })
+  return c.json({ path }, 201)
+})
+
+// ── 할인 ─────────────────────────────────────────────
+admin.get('/promotions', owner, async (c) => c.json({ today: today(), list: await all(c.env.DB, 'SELECT * FROM promotions ORDER BY promo_id DESC') }))
+admin.post('/promotions', owner, async (c) => savePromo(c, null))
+admin.put('/promotions/:id', owner, async (c) => savePromo(c, idParam(c)))
+async function savePromo(c: Ctx, id: number | null) {
+  const b = await readBody(c), db = c.env.DB
+  const start = date(b, 'start_date', '시작'), end = b.end_date ? date(b, 'end_date', '종료') : null, use = yn(b, 'use_yn')
+  if (end && end < start) throw new ApiError(400, '종료일은 시작일보다 빠를 수 없습니다.')
+  if (use === 'Y') {
+    const dup = await one<{ name: string }>(db, `SELECT name FROM promotions WHERE use_yn = 'Y' AND promo_id <> ?1
+      AND start_date <= COALESCE(?3, '9999-12-31') AND COALESCE(end_date, '9999-12-31') >= ?2 LIMIT 1`, id ?? 0, start, end)
+    if (dup) throw new ApiError(409, `기간이 겹치는 할인이 있습니다: ${dup.name}`)
+  }
+  const v = [text(b, 'name', '할인명', 50), int(b, 'discount_rate', '할인율', 1, 100), start, end, use]
+  await runChecked(c, [
+    id ? db.prepare('UPDATE promotions SET name = ?, discount_rate = ?, start_date = ?, end_date = ?, use_yn = ? WHERE promo_id = ?').bind(...v, id)
+      : db.prepare('INSERT INTO promotions (name, discount_rate, start_date, end_date, use_yn, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(...v, now()),
+    audit(db, uid(c), id ? '할인수정' : '할인등록', 'promotions', id ?? String(v[0]), `${v[1]}%, ${start} ~ ${end ?? '미정'}, 사용 ${use}`),
+  ])
+  return c.json({ ok: true })
+}
+
+// ── 운영 설정·이력 ───────────────────────────────────
+const numIn = (min: number, max: number) => (v: string) => /^\d+$/.test(v) && +v >= min && +v <= max
+const SETTING_RULES: Record<string, (v: string) => boolean> = {
+  DEPOSIT_DUE_HOURS: numIn(1, 72), REFUND_LIMIT_HOURS: numIn(0, 720), PASS_REMIND_DAYS: numIn(1, 60), START_REMIND_MIN: numIn(5, 1440),
+  OPEN_TIME: (v) => /^([01]\d|2[0-3]):00$/.test(v), CLOSE_TIME: (v) => /^(0[1-9]|1\d|2[0-4]):00$/.test(v),
+  BANK_NAME: (v) => v.length <= 30, BANK_ACCOUNT: (v) => /^[\d-]{0,30}$/.test(v), BANK_HOLDER: (v) => v.length <= 30,
+}
+admin.get('/settings', owner, async (c) => c.json({ list: await all(c.env.DB, 'SELECT setting_key, setting_value, description, updated_at FROM settings') }))
+admin.put('/settings', owner, async (c) => {
+  const b = await readBody(c), db = c.env.DB, old = await getSettings(db)
+  const changed = Object.entries(b).filter(([k, v]) => k in SETTING_RULES && old[k] !== v) as [string, string][]
+  for (const [k, v] of changed) if (typeof v !== 'string' || !SETTING_RULES[k](v)) throw new ApiError(400, `설정값을 확인해 주세요. (${k})`)
+  const next = { ...old, ...Object.fromEntries(changed) }
+  if (next.CLOSE_TIME <= next.OPEN_TIME) throw new ApiError(400, '운영 종료는 시작보다 늦어야 합니다.')
+  if (changed.length) {
+    await runChecked(c, changed.flatMap(([k, v]) => [
+      db.prepare('UPDATE settings SET setting_value = ?, updated_by = ?, updated_at = ? WHERE setting_key = ?').bind(v, uid(c), now(), k),
+      audit(db, uid(c), '설정변경', 'settings', k, `${old[k]} → ${v}`),
+    ]))
+  }
+  return c.json({ ok: true })
+})
+
+admin.get('/audit', owner, async (c) => paged(c, `SELECT l.*, u.name AS user_name FROM audit_logs l LEFT JOIN users u ON u.user_id = l.user_id
+  WHERE (l.action LIKE ?1 ESCAPE '\\' OR u.name LIKE ?1 ESCAPE '\\' OR ?1 = '%%') ORDER BY l.log_id DESC`, like(c)))

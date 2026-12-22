@@ -1,0 +1,48 @@
+# 공유오피스예약관리시스템
+
+회의실(시간제·1일권)과 월 이용권(지정 좌석·2인 개인실)을 예약하고 계좌이체로 결제하는 웹 + Android 앱입니다.
+
+| 폴더 | 내용 |
+|---|---|
+| `server/` | API (Hono, TypeScript). `routes`는 Spring의 Controller, `lib`는 Service 역할 |
+| `web/` | 화면 (Vue 3). 고객·직원·최종관리자가 같은 소스를 쓰고 역할로 메뉴를 나눔 |
+| `db/` | DDL, 샘플 데이터 |
+| `test/` | API 테스트. 로컬 D1에 실제 DDL을 넣고 실행 |
+| `android/` | Capacitor가 만든 Android 프로젝트 |
+
+## PC에서 실행 (Node 22.14.0)
+
+```
+npm install
+npm run db:local     # 로컬 DB를 새로 만들고 샘플 데이터 입력 (기존 로컬 데이터는 지워짐)
+npm run build        # 처음 한 번 필요 (dist 폴더 생성)
+npm run dev          # http://localhost:5173
+```
+
+로컬 샘플 계정은 `admin@example.com`, `staff@example.com`, `user1@example.com`이고 비밀번호는 `test1234!`입니다. 로컬 DB에만 적용됩니다.
+
+- `npm test`: 테스트
+- `npm run build`: 타입 검사 후 화면 빌드
+- 5분 작업(자동취소, 알림)을 로컬에서 바로 실행: `npx wrangler dev --test-scheduled` 후 `/cdn-cgi/handler/scheduled` 호출
+
+## 배포 전 준비
+
+1. `wrangler.jsonc`의 `database_id`를 실제 값으로 교체하고 DDL 실행 (`db/README.md`)
+2. 비밀값 등록 (`--env test` 또는 `--env production`)
+   - `npx wrangler secret put ACCOUNT_KEY --env test`: 환불계좌 암호화 키. **바꾸거나 잃어버리면 저장된 환불계좌를 읽을 수 없음**
+   - `npx wrangler secret put FCM_SERVICE_ACCOUNT --env test`: Firebase 서비스 계정 키 JSON. 없으면 푸시 없이 알림함에만 저장
+3. `npm run admin:sql`로 첫 최종관리자 계정 만들기
+4. 최종관리자로 로그인해 운영 설정에서 입금 계좌 저장 (저장 전에는 예약을 받지 않음)
+5. `npm run build` 후 `npx wrangler deploy --env test`
+
+## Android 앱
+
+1. `web/.env.app`의 `VITE_API_BASE`에 서버 주소 입력
+2. 푸시를 쓰려면 `google-services.json`을 `android/app/`에 넣고 `VITE_PUSH=Y`로 변경. 파일 없이 `Y`로 만들면 앱이 종료됨
+3. `npm run build:app` 후 Android Studio로 `android` 폴더 열기 (내장 JBR 사용)
+
+## 고칠 때 주의
+
+- 일시는 한국시간 문자열. 서버는 `server/lib/time.ts`, 화면은 `web/src/lib/format.ts`를 쓰고 `toISOString`은 쓰지 않음
+- 상태 변경 batch는 문장 순서에 의미가 있음 (`server/lib/db.ts` 위쪽 설명)
+- 금액, 할인, 환불 여부는 서버가 계산. 화면의 계산은 미리보기

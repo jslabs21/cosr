@@ -1,0 +1,19 @@
+node_modules/
+dist/
+dist-app/
+.wrangler/
+.tmp/
+*.log
+
+# 비밀값
+.dev.vars*
+.env*.local
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+*.jks
+*.keystore
+
+# 참고 소스와 설계 파일은 Git에 올리지 않음
+_reference/
+docs/

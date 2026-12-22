@@ -1,0 +1,41 @@
+{
+  "name": "cosr",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.14.0 <23"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "wrangler dev --port 8787",
+    "dev:web": "vite",
+    "typecheck": "tsc -p tsconfig.server.json && vue-tsc -p tsconfig.web.json",
+    "test": "vitest run",
+    "build": "npm run typecheck && vite build",
+    "build:app": "npm run typecheck && vite build --mode app --outDir ../dist-app && cap sync android",
+    "db:local": "node scripts/local-db.mjs",
+    "admin:sql": "node scripts/create-admin.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.1",
+    "@capacitor/core": "8.7.1",
+    "@capacitor/push-notifications": "8.1.4",
+    "hono": "4.13.27",
+    "pinia": "4.1.1",
+    "vue": "3.5.48",
+    "vue-router": "4.6.5"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.7.1",
+    "@cloudflare/workers-types": "5.20261207.1",
+    "@types/node": "22.20.8",
+    "@vitejs/plugin-vue": "6.1.2",
+    "concurrently": "10.1.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.5",
+    "vitest": "5.1.2",
+    "vue-tsc": "3.4.4",
+    "wrangler": "4.172.1"
+  }
+}

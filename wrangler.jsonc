@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // 최상위 설정은 로컬 개발 전용. 원격 배포는 env.test / env.production 사용
+  "name": "cosr-local",
+  "main": "server/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // 빌드된 Vue 화면. 없는 주소는 index.html로 보내 Vue Router가 처리
+  "assets": { "directory": "dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/files/*"] },
+  // 5분마다 자동취소와 알림 (Spring @Scheduled 역할)
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "observability": { "enabled": true },
+  "vars": { "APP_ENV": "local" },
+  "d1_databases": [{ "binding": "DB", "database_name": "cosr-local-db", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "db/migrations" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "cosr-local-files" }],
+  // 로그인·가입 시도 제한: 같은 키로 60초에 10번
+  "ratelimits": [{ "name": "LOGIN_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
+  // database_id는 자리표시 값. 원격 DB를 만든 뒤 교체
+  "env": {
+    "test": {
+      "name": "cosr-test",
+      "vars": { "APP_ENV": "test" },
+      "d1_databases": [{ "binding": "DB", "database_name": "cosr-test-db", "database_id": "11111111-1111-1111-1111-111111111111", "migrations_dir": "db/migrations" }],
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "cosr-test-files" }],
+      "ratelimits": [{ "name": "LOGIN_LIMITER", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } }]
+    },
+    "production": {
+      "name": "cosr-prod",
+      "vars": { "APP_ENV": "production" },
+      "d1_databases": [{ "binding": "DB", "database_name": "cosr-prod-db", "database_id": "22222222-2222-2222-2222-222222222222", "migrations_dir": "db/migrations" }],
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "cosr-prod-files" }],
+      "ratelimits": [{ "name": "LOGIN_LIMITER", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } }]
+    }
+  }
+}

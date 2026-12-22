@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import DataGrid from '../../components/DataGrid.vue'
+import Modal from '../../components/Modal.vue'
+import { api } from '../../lib/api'
+import { won } from '../../lib/format'
+import { useList, useYn } from '../../lib/list'
+import { attempt } from '../../lib/ui'
+const tab = ref<'price' | 'set'>('price')
+const products = useList('/admin/products'), grades = ref<any[]>([]), s = ref<Record<string, string>>({})
+const g = ref<any>(null), p = ref<any>(null)
+const loadGrades = () => attempt(async () => { grades.value = (await api.get('/admin/spaces')).grades })
+const loadSet = () => attempt(async () => { s.value = Object.fromEntries((await api.get('/admin/settings')).list.map((r: any) => [r.setting_key, r.setting_value])) })
+void loadGrades()
+void loadSet()
+async function saveGrade() { const b = g.value; if (await attempt(() => (b.grade_id ? api.put(`/admin/grades/${b.grade_id}`, b) : api.post('/admin/grades', b)), '저장했습니다.')) { g.value = null; await Promise.all([loadGrades(), products.load()]) } }
+async function saveProduct() { const b = p.value; if (await attempt(() => (b.product_id ? api.put(`/admin/products/${b.product_id}`, b) : api.post('/admin/products', b)), '저장했습니다.')) { p.value = null; await products.load() } }
+// v-model.number가 아닌 number 입력도 숫자로 바뀔 수 있어 문자열로 맞춘다
+const saveSet = async () => { await attempt(() => api.put('/admin/settings', Object.fromEntries(Object.entries(s.value).map(([k, v]) => [k, String(v)]))), '저장했습니다.'); await loadSet() }
+const HOURS = Array.from({ length: 25 }, (_, h) => `${String(h).padStart(2, '0')}:00`)
+</script>
+<template>
+  <div class="page">
+    <h1>요금·운영 설정</h1>
+    <div class="tabs"><button :class="{ on: tab === 'price' }" @click="tab = 'price'">월 이용권 요금</button><button :class="{ on: tab === 'set' }" @click="tab = 'set'">운영 설정</button></div>
+    <template v-if="tab === 'price'">
+      <div class="row between"><h2>좌석 등급</h2><button class="btn" @click="g = { name: '', sort_no: grades.length + 1, use_yn: 'Y' }">등급 등록</button></div>
+      <DataGrid clickable :rows="grades" :cols="[{ key: 'name', name: '등급' }, { key: 'sort_no', name: '순서', align: 'right' }]" @pick="(r) => (g = { ...r })" />
+      <div class="row between"><h2>등급별 요금</h2><button class="btn" :disabled="!grades.length" @click="p = { grade_id: grades[0].grade_id, name: '', months: 1, price: 0, use_yn: 'Y' }">요금 등록</button></div>
+      <DataGrid clickable :rows="products.rows.value" :loading="products.loading.value" :cols="[{ key: 'grade_name', name: '등급' }, { key: 'name', name: '상품명' }, { key: 'months', name: '개월수', align: 'right' }, { key: 'price', name: '요금', align: 'right' }, { key: 'use_yn', name: '판매' }]" @pick="(r) => (p = { ...r })">
+        <template #price="{ row }">{{ won(row.price) }}</template>
+        <template #use_yn="{ row }"><span class="badge" :class="{ green: row.use_yn === 'Y' }">{{ useYn(row.use_yn) }}</span></template>
+      </DataGrid>
+      <p class="sub small">회의실 요금은 공간 관리에서 회의실마다 정합니다.</p>
+    </template>
+    <form v-else class="stack" @submit.prevent="saveSet">
+      <section class="card stack"><h2>입금 계좌</h2><p v-if="!s.BANK_ACCOUNT" class="warn">계좌번호를 저장해야 고객이 예약할 수 있습니다.</p>
+        <div class="cols"><label class="f">은행<input v-model="s.BANK_NAME" maxlength="30" /></label><label class="f">계좌번호<input v-model="s.BANK_ACCOUNT" pattern="[0-9\-]*" maxlength="30" /></label><label class="f">예금주<input v-model="s.BANK_HOLDER" maxlength="30" /></label></div></section>
+      <section class="card stack"><h2>예약 규칙</h2>
+        <div class="cols">
+          <label class="f">운영 시작<select v-model="s.OPEN_TIME"><option v-for="h in HOURS.slice(0, 24)" :key="h">{{ h }}</option></select></label>
+          <label class="f">운영 종료<select v-model="s.CLOSE_TIME"><option v-for="h in HOURS.slice(1)" :key="h">{{ h }}</option></select></label>
+          <label class="f">입금기한(신청 후 시간)<input v-model="s.DEPOSIT_DUE_HOURS" type="number" min="1" max="72" required /></label>
+          <label class="f">전액 환불 기준(시작 전 시간)<input v-model="s.REFUND_LIMIT_HOURS" type="number" min="0" max="720" required /></label>
+        </div></section>
+      <section class="card stack"><h2>알림</h2>
+        <div class="cols"><label class="f">이용 시작 전(분)<input v-model="s.START_REMIND_MIN" type="number" min="5" max="1440" required /></label><label class="f">이용권 만료 전(일)<input v-model="s.PASS_REMIND_DAYS" type="number" min="1" max="60" required /></label></div></section>
+      <div class="row end"><button class="btn main">저장</button></div>
+    </form>
+    <Modal v-if="g" :title="g.grade_id ? '등급 수정' : '등급 등록'" small @close="g = null"><form class="stack" @submit.prevent="saveGrade"><label class="f">등급명<input v-model="g.name" maxlength="50" required /></label><label class="f">순서<input v-model.number="g.sort_no" type="number" min="0" required /></label><button class="btn main wide">저장</button></form></Modal>
+    <Modal v-if="p" :title="p.product_id ? '요금 수정' : '요금 등록'" small @close="p = null"><form class="stack" @submit.prevent="saveProduct">
+      <label class="f">등급<select v-model.number="p.grade_id"><option v-for="x in grades" :key="x.grade_id" :value="x.grade_id">{{ x.name }}</option></select></label>
+      <label class="f">상품명<input v-model="p.name" maxlength="50" placeholder="일반석 1개월" required /></label>
+      <label class="f">개월수<small>1년은 12</small><input v-model.number="p.months" type="number" min="1" max="24" required /></label>
+      <label class="f">요금(원, 할인 전)<input v-model.number="p.price" type="number" min="0" required /></label>
+      <label class="ck"><input v-model="p.use_yn" type="checkbox" true-value="Y" false-value="N" />판매</label>
+      <button class="btn main wide">저장</button></form></Modal>
+  </div>
+</template>

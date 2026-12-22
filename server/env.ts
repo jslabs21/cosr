@@ -1,0 +1,31 @@
+import type { Context } from 'hono'
+
+export type Role = 'ADMIN' | 'STAFF' | 'CUSTOMER'
+
+export interface User {
+  user_id: number
+  email: string
+  name: string
+  phone: string
+  role: Role
+  must_change_pw: 'Y' | 'N'
+}
+
+/** Cloudflare가 넣어 주는 자원과 비밀값 (Spring의 application.yml + DataSource 역할) */
+export interface Env {
+  DB: D1Database
+  FILES: R2Bucket
+  LOGIN_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> }
+  ACCOUNT_KEY?: string
+  FCM_SERVICE_ACCOUNT?: string
+}
+
+export type AppEnv = { Bindings: Env; Variables: { user: User; tokenHash: string } }
+export type Ctx = Context<AppEnv>
+
+/** 화면에 그대로 보여줄 오류 */
+export class ApiError extends Error {
+  constructor(public status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500, message: string) {
+    super(message)
+  }
+}

@@ -1,0 +1,56 @@
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { useAuth } from './lib/auth'
+
+type Need = 'login' | 'staff' | 'admin'
+declare module 'vue-router' { interface RouteMeta { need?: Need; title?: string } }
+
+const r = (path: string, title: string, component: RouteRecordRaw['component'], need?: Need) => ({ path, component, meta: { title, need } }) as RouteRecordRaw
+
+export const router = createRouter({
+  history: createWebHistory(),
+  scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
+  routes: [
+    r('/', '공유오피스', () => import('./views/Home.vue')),
+    r('/login', '로그인', () => import('./views/Login.vue')),
+    r('/signup', '회원가입', () => import('./views/Signup.vue')),
+    r('/me', '내 정보', () => import('./views/Me.vue'), 'login'),
+    r('/notifications', '알림', () => import('./views/Notifications.vue'), 'login'),
+    r('/notices', '공지사항', () => import('./views/Notices.vue'), 'login'),
+    r('/notices/:id', '공지사항', () => import('./views/NoticeDetail.vue'), 'login'),
+    r('/rooms', '회의실', () => import('./views/Rooms.vue')),
+    r('/rooms/:id', '회의실 예약', () => import('./views/RoomDetail.vue')),
+    r('/seats', '월 이용권', () => import('./views/Seats.vue')),
+    r('/my/bookings', '내 예약', () => import('./views/MyOrders.vue'), 'login'),
+    r('/my/passes', '내 이용권', () => import('./views/MyOrders.vue'), 'login'),
+    r('/orders/:id', '신청 내역', () => import('./views/OrderDetail.vue'), 'login'),
+    r('/admin', '대시보드', () => import('./views/admin/Dashboard.vue'), 'staff'),
+    r('/admin/orders', '예약 목록', () => import('./views/admin/Orders.vue'), 'staff'),
+    r('/admin/calendar', '예약 달력', () => import('./views/admin/Calendar.vue'), 'staff'),
+    r('/admin/deposits', '입금 확인', () => import('./views/admin/Deposits.vue'), 'staff'),
+    r('/admin/refunds', '환불 처리', () => import('./views/admin/Refunds.vue'), 'staff'),
+    r('/admin/passes', '월 이용권', () => import('./views/admin/Passes.vue'), 'staff'),
+    r('/admin/spaces', '공간 관리', () => import('./views/admin/Spaces.vue'), 'staff'),
+    r('/admin/closures', '휴무·점검', () => import('./views/admin/Closures.vue'), 'staff'),
+    r('/admin/users', '고객 관리', () => import('./views/admin/Users.vue'), 'staff'),
+    r('/admin/notices', '공지 관리', () => import('./views/admin/Notices.vue'), 'staff'),
+    r('/admin/popups', '팝업 관리', () => import('./views/admin/Popups.vue'), 'staff'),
+    r('/admin/staff', '직원 계정', () => import('./views/admin/Staff.vue'), 'admin'),
+    r('/admin/promotions', '할인 관리', () => import('./views/admin/Promotions.vue'), 'admin'),
+    r('/admin/settings', '요금·운영 설정', () => import('./views/admin/Settings.vue'), 'admin'),
+    r('/admin/audit', '작업 이력', () => import('./views/admin/Audit.vue'), 'admin'),
+    { path: '/:all(.*)*', redirect: '/' },
+  ],
+})
+
+// 화면 접근 제한은 편의용이고, 실제 권한은 서버가 다시 검사한다
+router.beforeEach(async (to) => {
+  const auth = useAuth()
+  if (!auth.loaded) await auth.load().catch(() => { auth.loaded = true })
+  const u = auth.user
+  if (u?.must_change_pw === 'Y' && to.path !== '/me') return '/me'
+  if (to.meta.need && !u) return { path: '/login', query: { next: to.fullPath } }
+  if (to.meta.need === 'staff' && !auth.isStaff) return '/'
+  if (to.meta.need === 'admin' && !auth.isAdmin) return auth.isStaff ? '/admin' : '/'
+  if (u && (to.path === '/login' || to.path === '/signup')) return auth.isStaff ? '/admin' : '/'
+})
+router.afterEach((to) => { document.title = `${to.meta.title ?? '공유오피스'} | 공유오피스 예약` })
