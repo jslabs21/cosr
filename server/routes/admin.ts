@@ -29,7 +29,10 @@ admin.get('/dashboard', async (c) => {
       (SELECT count(*) FROM refunds WHERE status = 'WAIT') AS refund_wait,
       (SELECT count(*) FROM bank_deposits WHERE match_status IN ('SUGGEST','UNMATCHED')) AS deposit_open,
       (SELECT count(*) FROM passes WHERE status = 'ACTIVE' AND start_date <= ?3 AND end_date >= ?3) AS active_passes,
-      (SELECT COALESCE(sum(amount), 0) FROM orders WHERE confirmed_at LIKE ?4) AS sales,
+      -- 취소된 뒤 연결한 입금은 신청 금액과 다를 수 있어 실제 입금액으로 센다. 확정된 예약은 나눠 낸 경우가 있어 신청 금액으로 센다
+      (SELECT COALESCE(sum(CASE WHEN COALESCE(b.cancelled_at, p.cancelled_at) <= o.confirmed_at THEN COALESCE(d.amount, o.amount) ELSE o.amount END), 0)
+         FROM orders o LEFT JOIN bookings b ON b.order_id = o.order_id LEFT JOIN passes p ON p.order_id = o.order_id LEFT JOIN bank_deposits d ON d.order_id = o.order_id
+        WHERE o.confirmed_at LIKE ?4) AS sales,
       (SELECT COALESCE(sum(r.amount), 0) FROM refunds r JOIN orders o ON o.order_id = r.order_id
         WHERE r.status = 'DONE' AND r.processed_at LIKE ?4 AND o.confirmed_at IS NOT NULL) AS refunds`,
       hourAt(day, 0), hourAt(day, 24), day, `${month}%`),
@@ -71,7 +74,7 @@ admin.get('/orders/:id', async (c) => {
 admin.post('/orders/:id/confirm', async (c) => {
   const o = await theOrder(c)
   const db = c.env.DB
-  await runChecked(c, [...confirmStmts(db, o, uid(c)), ...(await attachSuggested(db, o, uid(c)))])
+  await runChecked(c, [...confirmStmts(db, o, uid(c)), ...(await attachSuggested(db, o, uid(c), 'PAID', o.res_status === 'CANCELLED' ? 'CANCELLED' : o.order_type === 'BOOKING' ? 'CONFIRMED' : 'ACTIVE'))])
   return c.json({ ok: true })
 })
 
@@ -101,7 +104,7 @@ admin.post('/orders/:id/refund', async (c) => {
   const o = await theOrder(c)
   const amount = int(await readBody(c), 'refund_amount', '환불 금액', 1, o.amount)
   if (o.res_status !== 'CANCELLED' || !['EXPIRED', 'CANCELLED', 'PAID'].includes(o.status)) throw new ApiError(409, '취소된 신청만 환불을 등록할 수 있습니다.')
-  await runChecked(c, refundStmts(c.env.DB, o, amount, uid(c)))
+  await runChecked(c, [...refundStmts(c.env.DB, o, amount, uid(c)), ...(await attachSuggested(c.env.DB, o, uid(c), 'REFUND_WAIT', o.res_status))])
   return c.json({ ok: true })
 })
 
@@ -167,6 +170,7 @@ admin.post('/refunds/:id/done', async (c) => {
       WHERE order_id = ? AND changes() > 0`).bind(uid(c), at, r.order_id),
     audit(db, uid(c), '환불완료', 'refunds', r.refund_id, `주문 ${r.order_id}, ${r.amount}원${o.confirmed_at ? '' : ', 통장 입금 확인함'}`),
     notiUser(db, o.user_id, 'REFUNDED', '환불이 완료되었습니다', `${describe(o)} 건 ${r.amount.toLocaleString('ko-KR')}원을 보냈습니다.`),
+    ...(await attachSuggested(db, o, uid(c), 'REFUNDED', o.res_status)),
   ])
   return c.json({ ok: true })
 })
@@ -178,7 +182,8 @@ admin.post('/refunds/:id/void', async (c) => {
   const o = (await findOrder(db, r.order_id))!
   if (o.confirmed_at) throw new ApiError(409, '입금이 확인된 주문은 환불해야 합니다.')
   await runChecked(c, [
-    db.prepare(`DELETE FROM refunds WHERE refund_id = ? AND status = 'WAIT'`).bind(r.refund_id),
+    // 조회한 뒤 다른 직원이 입금을 연결했으면 0건이 되도록 입금 확인 여부도 함께 본다
+    db.prepare(`DELETE FROM refunds WHERE refund_id = ? AND status = 'WAIT' AND (SELECT confirmed_at FROM orders o WHERE o.order_id = refunds.order_id) IS NULL`).bind(r.refund_id),
     db.prepare(`UPDATE orders SET status = 'CANCELLED' WHERE order_id = ? AND changes() > 0`).bind(r.order_id),
     audit(db, uid(c), '입금없음종료', 'orders', r.order_id, `환불 ${r.amount}원 취소`),
     notiUser(db, o.user_id, 'CANCELLED', '입금 내역이 없어 종료했습니다', `${describe(o)} 건의 입금이 확인되지 않아 환불 없이 취소로 마쳤습니다.`),

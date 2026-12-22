@@ -16,7 +16,9 @@ async function add() {
   busy.value = false
 }
 async function revoke(r: any) {
-  if (await ask('토큰을 폐기할까요?', `${r.name}에서 보내는 입금 알림을 바로 거절합니다. 되돌릴 수 없고, 다시 쓰려면 새 토큰을 발급해야 합니다.`, '폐기', true)) { await attempt(() => api.post(`/admin/bank-devices/${r.device_id}/revoke`), '폐기했습니다.'); await load() }
+  const lastOne = d.value.mode === 'LIVE' && d.value.list.filter((x: any) => x.status === 'ACTIVE').length === 1
+  const warn = lastOne ? '마지막 공기계입니다. 폐기하면 멈춰 둔 자동취소가 다시 시작되어, 입금했지만 확인되지 않은 예약이 취소될 수 있습니다. 폰을 바꾸려면 새 공기계를 먼저 등록해 주세요.\n\n' : ''
+  if (await ask('토큰을 폐기할까요?', `${warn}${r.name}에서 보내는 입금 알림을 바로 거절합니다. 되돌릴 수 없고, 다시 쓰려면 새 토큰을 발급해야 합니다.`, '폐기', true)) { await attempt(() => api.post(`/admin/bank-devices/${r.device_id}/revoke`), '폐기했습니다.'); await load() }
 }
 function state(r: any): [string, string] {
   if (r.status === 'REVOKED') return ['폐기', '']

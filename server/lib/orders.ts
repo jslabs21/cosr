@@ -1,5 +1,6 @@
 import { ApiError, type Ctx, type Env } from '../env.ts'
 import { deviceAlerts, holdCancel } from './bankdevice.ts'
+import { waitingForStaff } from './depositwait.ts'
 import { activePromo, all, audit, getSettings, isUnique, notiStaff, notiUser, one, priceOf, run, runChecked, waiter } from './db.ts'
 import { addDays, addMinutes, dateRange, hourAt, now, passEndDate, toMs, today } from './time.ts'
 
@@ -267,13 +268,16 @@ export async function cancelOrder(c: Ctx, o: OrderRow, opt: CancelOption) {
 export async function expireOrders(env: Env, wait: (p: Promise<unknown>) => void) {
   const db = env.DB
   const at = now()
-  // 공기계가 끊겨 입금 알림을 못 받는 동안은 이용 시작 시각이 지난 것만 취소한다
-  const started = (await holdCancel(db, at)) ? ` AND (EXISTS (SELECT 1 FROM bookings x WHERE x.order_id = orders.order_id AND x.start_at <= ?1)
-    OR EXISTS (SELECT 1 FROM passes x WHERE x.order_id = orders.order_id AND x.start_date <= substr(?1, 1, 10)))` : ''
-  const cond = `status = 'PENDING' AND due_at <= ?1${started}`
+  if (!(await one(db, `SELECT 1 FROM orders WHERE status = 'PENDING' AND due_at <= ? LIMIT 1`, at))) return
+  // 공기계가 끊겨 입금 알림을 못 받는 동안과, 직원 확인을 기다리는 입금이 있는 주문은 이용이 시작된 것만 취소한다.
+  // 월 이용권은 당일 신청이 많아 시작일 다음 날부터 시작된 것으로 본다
+  const keep = (await holdCancel(db, at)) ? 'ALL' : JSON.stringify(await waitingForStaff(db, at))
+  const cond = `status = 'PENDING' AND due_at <= ?1 AND ((?2 <> 'ALL' AND order_id NOT IN (SELECT value FROM json_each(CASE WHEN ?2 = 'ALL' THEN '[]' ELSE ?2 END)))
+    OR EXISTS (SELECT 1 FROM bookings x WHERE x.order_id = orders.order_id AND x.start_at <= ?1)
+    OR EXISTS (SELECT 1 FROM passes x WHERE x.order_id = orders.order_id AND x.start_date < substr(?1, 1, 10)))`
   const target = `SELECT order_id FROM orders WHERE ${cond}`
-  if (!(await one(db, `${target} LIMIT 1`, at))) return
-  const q = (sql: string) => db.prepare(sql).bind(at)
+  if (!(await one(db, `${target} LIMIT 1`, at, keep))) return
+  const q = (sql: string) => db.prepare(sql).bind(at, keep)
   await run(env, wait, [
     q(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)
        SELECT o.user_id, 'EXPIRED', '입금기한이 지나 취소되었습니다', s.name || ' 신청이 자동 취소되었습니다. 이미 입금하셨다면 문의해 주세요.', ?1

@@ -5,8 +5,8 @@ import { ipKey } from '../lib/auth.ts'
 import { alertMin, BATTERY_OK } from '../lib/bankdevice.ts'
 import { isBankApp, parseNoti } from '../lib/bankparse.ts'
 import { sha256 } from '../lib/crypto.ts'
-import { getSettings, one, waiter } from '../lib/db.ts'
-import { CAPTURED, matchDeposit } from '../lib/deposits.ts'
+import { getSettings, one, run, waiter } from '../lib/db.ts'
+import { CAPTURED, matchDeposit, unreadNoti } from '../lib/deposits.ts'
 import { addMinutes, isDateTime, now } from '../lib/time.ts'
 import { dateTime, int, optText, readBody, text } from '../lib/validate.ts'
 
@@ -48,11 +48,14 @@ bankpush.post('/ingest', async (c) => {
 
   let p = null
   try { p = parseNoti(pkg, raw) } catch (e) { console.error('알림 읽기 오류', pkg, e instanceof Error ? e.name : '') }
-  const [res] = await db.batch([
+  // 맞추는 중(SHADOW·LIVE)에 못 읽은 문구는 확인 필요로 둔다. 은행이 문구를 바꿨는데 모르고 지나가지 않게 한다
+  const unread = !p && mode !== 'CAPTURE'
+  const [res] = await run(c.env, waiter(c), [
     db.prepare(`INSERT INTO bank_deposits (device_id, dedup_key, package_name, raw_text, posted_at, direction, amount, depositor_name, trx_at, match_status, note, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (dedup_key) DO NOTHING`)
       .bind(id, dedup, pkg, raw, posted > at ? at : posted, p?.direction ?? 'UNKNOWN', p?.amount ?? null, p?.name?.slice(0, 50) ?? null, isDateTime(p?.trxAt) ? p!.trxAt : null,
-        p?.direction === 'OUT' ? 'IGNORED' : 'NEW', !p ? '읽지 못한 문구' : p.direction === 'OUT' ? '출금' : mode === 'CAPTURE' ? CAPTURED : null, at),
+        p?.direction === 'OUT' ? 'IGNORED' : unread ? 'UNMATCHED' : 'NEW', !p ? '읽지 못한 문구' : p.direction === 'OUT' ? '출금' : mode === 'CAPTURE' ? CAPTURED : null, at),
+    ...(unread ? [unreadNoti(db, at)] : []),
     db.prepare('UPDATE bank_devices SET last_event_at = ? WHERE device_id = ?').bind(at, id),
   ])
   const saved = await one<{ deposit_id: number; note: string | null }>(db, 'SELECT deposit_id, note FROM bank_deposits WHERE dedup_key = ?', dedup)
@@ -69,7 +72,7 @@ bankpush.post('/heartbeat', async (c) => {
   const selftest = b.selftest_ok_at ? dateTime(b, 'selftest_ok_at', '자가 점검') : null
   const battery = num('battery', '배터리', 100), charging = flag('charging'), listener = flag('listener')
   await db.prepare(`UPDATE bank_devices SET
-      resumed_at = CASE WHEN COALESCE(last_beat_at, created_at) < ?2 OR (listener_yn = 'N' AND ?5 = 'Y') THEN ?1 ELSE resumed_at END,
+      resumed_at = CASE WHEN last_beat_at IS NULL OR last_beat_at < ?2 OR (listener_yn = 'N' AND ?5 = 'Y') THEN ?1 ELSE resumed_at END,
       last_beat_at = ?1, battery = ?3, charging_yn = ?4, listener_yn = ?5, selftest_ok_at = COALESCE(?6, selftest_ok_at), queue_cnt = ?7, bank_noti_cnt = ?8, app_ver = ?9,
       alerted_at = CASE WHEN ?5 = 'N' THEN alerted_at END,
       battery_alerted_at = CASE WHEN ?4 = 'Y' OR ?3 >= ${BATTERY_OK} THEN NULL ELSE battery_alerted_at END

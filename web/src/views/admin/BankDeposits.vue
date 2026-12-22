@@ -9,7 +9,7 @@ import { period, won, ymdhm } from '../../lib/format'
 import { useList } from '../../lib/list'
 import { ask, attempt, latestOnly } from '../../lib/ui'
 /** MG-12 입금내역(공기계): 공기계가 보낸 은행 알림을 주문에 연결하거나 무시한다 */
-const TABS = [['OPEN', '확인 필요'], ['LINKED', '연결됨'], ['NEW', '읽지 못함·수집'], ['IGNORED', '무시·출금']]
+const TABS = [['OPEN', '확인 필요'], ['LINKED', '연결됨'], ['NEW', '수집'], ['IGNORED', '무시·출금']]
 const query = ref({ state: 'OPEN' })
 const { rows, total, size, page, loading, load } = useList('/admin/bank-deposits', query)
 const cur = ref<any>(null), list = ref<any[]>([]), finding = ref(false), q = ref(''), order = ref<any>(null), amount = ref(0), note = ref(''), busy = ref(false)
@@ -57,7 +57,7 @@ const ignore = async () => { if (await ask('이 입금을 무시할까요?', '�
     <DataGrid clickable :rows="rows" :loading="loading" :cols="[{ key: 'posted_at', name: '알림일시' }, { key: 'depositor_name', name: '입금자명' }, { key: 'amount', name: '금액', align: 'right' }, { key: 'match_status', name: '상태' }, { key: 'order', name: '신청' }, { key: 'note', name: '사유·메모' }]" @pick="open">
       <template #posted_at="{ row }"><span class="num">{{ ymdhm(row.posted_at) }}</span></template>
       <template #amount="{ row }"><b>{{ won(row.amount) }}</b></template>
-      <template #match_status="{ row }"><span class="badge" :class="STATUS[row.match_status][1]">{{ row.direction === 'OUT' ? '출금' : STATUS[row.match_status][0] }}</span></template>
+      <template #match_status="{ row }"><span class="badge" :class="STATUS[row.match_status][1]">{{ row.direction === 'OUT' ? '출금' : row.match_status === 'UNMATCHED' && row.direction === 'UNKNOWN' ? '읽지 못함' : STATUS[row.match_status][0] }}</span></template>
       <template #order="{ row }">{{ row.order_id ?? row.suggest_order_id ? `${row.order_id ?? row.suggest_order_id} ${row.user_name}` : '-' }}</template>
     </DataGrid>
     <Pager v-model="page" :total="total" :size="size" />
