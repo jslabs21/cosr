@@ -15,12 +15,12 @@
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "cosr-local-files" }],
   // LOGIN_LIMITER: 로그인·가입 시도 제한, 같은 키로 60초에 10번. BANK_LIMITER: 공기계 요청 제한, 60초에 120번
   "ratelimits": [{ "name": "LOGIN_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }, { "name": "BANK_LIMITER", "namespace_id": "1011", "simple": { "limit": 120, "period": 60 } }],
-  // database_id는 자리표시 값. 원격 DB를 만든 뒤 교체
+  // test의 database_id는 실제 값(비밀값 아님). production은 자리표시 값이라 원격 DB를 만든 뒤 교체
   "env": {
     "test": {
       "name": "cosr-test",
       "vars": { "APP_ENV": "test" },
-      "d1_databases": [{ "binding": "DB", "database_name": "cosr-test-db", "database_id": "11111111-1111-1111-1111-111111111111", "migrations_dir": "db/migrations" }],
+      "d1_databases": [{ "binding": "DB", "database_name": "cosr-test-db", "database_id": "58b58d3c-8cd5-4e24-b4b4-8c7cc32bad04", "migrations_dir": "db/migrations" }],
       "r2_buckets": [{ "binding": "FILES", "bucket_name": "cosr-test-files" }],
       "ratelimits": [{ "name": "LOGIN_LIMITER", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } }, { "name": "BANK_LIMITER", "namespace_id": "1012", "simple": { "limit": 120, "period": 60 } }]
     },
