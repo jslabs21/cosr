@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { vi } from 'vitest'
 import { getPlatformProxy } from 'wrangler'
 import type { Env } from '../server/env.ts'
@@ -9,7 +9,7 @@ import { hashPassword } from '../server/lib/crypto.ts'
 export async function setup() {
   const mf = await getPlatformProxy<Env>({ persist: false }) // 메모리에만 저장
   const db = mf.env.DB
-  const ddl = readFileSync('db/migrations/0001_init.sql', 'utf8').replace(/--.*$/gm, '')
+  const ddl = readdirSync('db/migrations').sort().map((f) => readFileSync(`db/migrations/${f}`, 'utf8')).join('\n').replace(/--.*$/gm, '')
   await db.batch(ddl.split(';').map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)))
   const env: Env = { DB: db, FILES: mf.env.FILES, ACCOUNT_KEY: Buffer.alloc(32, 7).toString('base64') }
 

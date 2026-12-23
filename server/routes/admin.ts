@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { ApiError, type AppEnv, type Ctx } from '../env.ts'
-import { requireRole } from '../lib/auth.ts'
+import { clearTries, loginKey, pwChangeKey, requireRole } from '../lib/auth.ts'
 import { decryptAccount, encryptAccount, hashPassword, tempPassword } from '../lib/crypto.ts'
 import { all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { attachSuggested } from '../lib/deposits.ts'
@@ -385,11 +385,14 @@ admin.put('/users/:id/status', async (c) => {
 
 admin.post('/users/:id/temp-password', async (c) => {
   const id = await targetUser(c), db = c.env.DB, pw = tempPassword()
+  const { email } = (await one<{ email: string }>(db, 'SELECT email FROM users WHERE user_id = ?', id))!
   await runChecked(c, [
     db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y' WHERE user_id = ? AND status <> 'LEFT'`).bind(await hashPassword(pw), id),
     audit(db, uid(c), '임시비밀번호발급', 'users', id),
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id),
+    clearTries(db, loginKey(email)), // 비밀번호를 여러 번 틀려 잠긴 사람도 바로 로그인
+    clearTries(db, pwChangeKey(id)),
   ])
   return c.json({ temp_password: pw })
 })

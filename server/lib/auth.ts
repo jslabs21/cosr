@@ -63,7 +63,29 @@ export function ipKey(ip: string | undefined): string {
   return `ip6:${all.slice(0, 4).map((x) => parseInt(x, 16).toString(16)).join(':')}`
 }
 
-/** 반복 요청 제한: 비밀번호 대입, 대량 가입·신청 방지 */
+const PW_TRIES = 10
+const PW_WINDOW_MIN = 15
+export const loginKey = (mail: string) => sha256(`login:${mail}`)
+export const pwChangeKey = (userId: number) => sha256(`pw:${userId}`)
+
+/**
+ * 비밀번호 대입 방지. LOGIN_LIMITER는 근사치라서 D1로 정확히 센다.
+ * 동시에 보내도 10번을 넘지 못하도록 비밀번호를 확인하기 전에 먼저 1을 더하고, 맞으면 clearTries로 지운다.
+ * 첫 시도부터 15분이 지나면 다시 1부터 센다. 이미 10번이면 저장하지 않으므로 잠금이 늘어나지 않는다.
+ */
+export async function countTry(db: D1Database, key: string) {
+  const at = now()
+  const row = await one(db, `INSERT INTO login_attempts (key_hash, try_count, reset_at) VALUES (?1, 1, ?2)
+    ON CONFLICT (key_hash) DO UPDATE SET
+      try_count = CASE WHEN reset_at <= ?3 THEN 1 ELSE try_count + 1 END,
+      reset_at  = CASE WHEN reset_at <= ?3 THEN excluded.reset_at ELSE reset_at END
+    WHERE reset_at <= ?3 OR try_count < ?4
+    RETURNING try_count`, key, addMinutes(at, PW_WINDOW_MIN), at, PW_TRIES)
+  if (!row) throw new ApiError(429, `비밀번호 시도가 너무 많습니다. 최대 ${PW_WINDOW_MIN}분 뒤에 다시 시도해 주세요.`)
+}
+export const clearTries = (db: D1Database, key: string) => db.prepare('DELETE FROM login_attempts WHERE key_hash = ?').bind(key)
+
+/** 반복 요청 제한(근사치): 대량 로그인·가입·신청 방지 */
 export async function limitTry(c: Ctx, ...keys: string[]) {
   for (const key of keys) {
     const r = await c.env.LOGIN_LIMITER?.limit({ key })

@@ -311,6 +311,7 @@ export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
         FROM bookings b JOIN spaces s ON s.space_id = b.space_id WHERE ${cond} RETURNING noti_id, user_id, title, body`).bind(at, soon),
     db.prepare(`UPDATE bookings AS b SET reminded_at = ?1 WHERE ${cond}`).bind(at, soon),
     db.prepare('DELETE FROM user_sessions WHERE expires_at <= ?').bind(at),
+    db.prepare('DELETE FROM login_attempts WHERE reset_at <= ?').bind(at),
     // 환불 금액, 은행, 처리 이력은 남긴다. 환불 대기(WAIT)는 송금에 필요하므로 지우지 않는다
     db.prepare(`UPDATE refunds SET account_enc = NULL, holder_name = NULL
       WHERE status = 'DONE' AND processed_at <= ? AND (account_enc IS NOT NULL OR holder_name IS NOT NULL)`)

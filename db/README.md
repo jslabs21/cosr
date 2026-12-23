@@ -3,17 +3,18 @@
 | 파일 | 용도 | 시험 DB | 운영 DB |
 |---|---|---|---|
 | migrations/0001_init.sql | 테이블 22개, 인덱스, 기본 지점 1건, 운영 설정 기본값 | 실행 | 실행 |
+| migrations/0002_login_attempts.sql | 비밀번호 시도 횟수 테이블 | 실행 | 실행 |
 | seed/sample_data.sql | 샘플 데이터(모두 임의 값) | 1회 실행 | **실행 금지** |
 
-DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 `0002_*.sql`을 새로 만듭니다.
+DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0003_*.sql`) 파일을 새로 만듭니다.
 
-## 실행 (Cloudflare 준비 후, DB 이름은 아키 스레드가 정함)
-wrangler 설정에 D1을 등록하고 `migrations_dir`을 `db/migrations`로 지정한 뒤:
+## 실행
+`migrations apply`는 아직 실행하지 않은 파일만 순서대로 실행합니다. 운영 DB는 `cosr-prod-db --env production`으로 바꿉니다.
 ```
-npx wrangler d1 migrations apply <DB이름> --remote
-npx wrangler d1 execute <시험DB이름> --remote --file=db/seed/sample_data.sql
+npx wrangler@4.172.1 d1 migrations apply cosr-test-db --env test --remote
+npx wrangler@4.172.1 d1 execute cosr-test-db --env test --remote --file=db/seed/sample_data.sql
 ```
-`--remote` 대신 `--local`이면 PC 안의 시험용 DB에 실행됩니다.
+`--env`를 빼면 로컬용 설정을 읽어 원격 DB를 찾지 못합니다. PC 안의 로컬 DB는 `npm run db:local`로 만듭니다.
 
 ## 개발 시 꼭 지킬 쿼리
 `batch()`는 여러 SQL을 한 트랜잭션으로 실행하고 하나라도 실패하면 전부 취소합니다. `:now`는 한국시간 문자열입니다.
