@@ -57,13 +57,14 @@ describe('로그인과 권한', () => {
     const space = { space_type: 'ROOM', branch_id: 1, name: 'X', capacity: 1, hourly_price: 1, sort_no: 0 }
     expect((await t.call(staff, 'POST', '/api/admin/spaces', space)).status).toBe(403)
   })
-  test('임시 비밀번호는 바꾸기 전까지 다른 기능을 막고, 직원은 관리자 계정을 못 건드림', async () => {
+  // [오픈 전 주석] 오픈할 때 바꾸기 전 요청은 403, /me의 must_change_pw는 Y로 되돌린다
+  test('임시 비밀번호로 로그인해도 바로 쓸 수 있고, 직원은 관리자 계정을 못 건드림', async () => {
     const r = await t.call(admin, 'POST', '/api/admin/staff', { email: 's2@t.co', name: '직원2', phone: '01011112222' })
     const tk = (await t.call(null, 'POST', '/api/login', { email: 's2@t.co', password: r.body.temp_password })).body.token
-    expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
+    expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(200)
     // 현재 비밀번호가 문자열이 아니면 거절
     for (const password of [[r.body.temp_password], undefined]) expect((await t.call(tk, 'PUT', '/api/me/password', { password, new_password: r.body.temp_password })).status).toBe(400)
-    expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
+    expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(200)
     expect((await t.call(tk, 'PUT', '/api/me/password', { password: r.body.temp_password, new_password: 'newpass12' })).status).toBe(200)
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(200)
     expect((await t.call(tk, 'POST', '/api/admin/users/1/reset-password')).status).toBe(404)
@@ -107,7 +108,7 @@ describe('로그인과 권한', () => {
     expect((await t.call(staff, 'POST', `/api/admin/users/${id}/reset-password`)).body).toEqual({ ok: true })
     const r = await enter(mail) // 리셋 비밀번호는 아이디와 같다
     expect(r.status).toBe(200)
-    expect((await t.call(r.body.token, 'GET', '/api/my/orders')).status).toBe(403) // 바꾸기 전에는 다른 기능을 못 씀
+    expect((await t.call(r.body.token, 'GET', '/api/my/orders')).status).toBe(200)
     const change = async (password: string, new_password: string) => (await t.call(r.body.token, 'PUT', '/api/me/password', { password, new_password })).status
     expect(await change(mail, 'abc')).toBe(400)
     expect(await change(mail, mail)).toBe(200) // 현재와 같은 비밀번호도 쓸 수 있다
@@ -180,11 +181,13 @@ describe('로그인과 권한', () => {
     // 남이 넣은 비밀번호는 다음 로그인 때 반드시 변경
     expect((await put(staff, 900, { password: 'staffset1', must_change_pw: 'N' })).status).toBe(200)
     const s1 = await enter('staffset1')
-    expect((await t.call(s1.body.token, 'GET', '/api/me')).body.user.must_change_pw).toBe('Y')
+    const must = (id: number) => t.val(`SELECT must_change_pw FROM users WHERE user_id = ${id}`)
+    expect(await must(900)).toBe('Y') // DB에는 표시가 남는다
+    expect((await t.call(s1.body.token, 'GET', '/api/me')).body.user.must_change_pw).toBe('N')
     expect((await put(admin, 900, { password: 'adminset1' })).status).toBe(200)
     expect((await t.call(s1.body.token, 'GET', '/api/me')).body.user).toBeNull() // 기존 로그인 해제
     const s2 = (await enter('adminset1')).body.token
-    expect((await t.call(s2, 'GET', '/api/me')).body.user.must_change_pw).toBe('Y')
+    expect((await t.call(s2, 'GET', '/api/me')).body.user.must_change_pw).toBe('N')
     expect(JSON.stringify((await t.call(admin, 'GET', '/api/admin/users?q=nopw1')).body)).not.toMatch(/password_hash|scrypt|adminset1/)
     expect(await t.val(`SELECT group_concat(detail, '|') FROM audit_logs WHERE action = '회원수정'`)).toBe('이름, 휴대폰, 가입일|비밀번호|비밀번호')
 
@@ -202,6 +205,7 @@ describe('로그인과 권한', () => {
     expect((await put(admin, 1, { password: '1234' })).status).toBe(200)
     expect((await t.call(other, 'GET', '/api/me')).body.user).toBeNull()
     expect((await t.call(admin, 'GET', '/api/me')).body.user.must_change_pw).toBe('N')
+    expect(await must(1)).toBe('N')
     expect((await t.call(null, 'POST', '/api/login', { email: 'admin@t.co', password: '1234' })).status).toBe(200)
     expect((await put(admin, 1, { password: 'password1' })).status).toBe(200)
 
@@ -217,7 +221,7 @@ describe('로그인과 권한', () => {
     expect((await resetPw(admin, 900)).status).toBe(200)
     expect((await enter('admin1234')).status).toBe(401)
     const s3 = (await enter('nopw1')).body.token
-    expect((await t.call(s3, 'GET', '/api/admin/staff')).status).toBe(403)
+    expect((await t.call(s3, 'GET', '/api/admin/staff')).status).toBe(200)
     expect((await t.call(s3, 'PUT', '/api/me/password', { password: 'nopw1', new_password: '1234' })).status).toBe(200)
     expect((await t.call(admin, 'PUT', '/api/admin/users/900/status', { status: 'BLOCKED' })).status).toBe(404)
     // 최종관리자 두 명이 동시에 서로를 내려도 한 명은 남는다

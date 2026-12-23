@@ -33,8 +33,9 @@ async function block(u: any) {
   await attempt(() => api.put(`/admin/users/${u.user_id}/status`, { status: stop ? 'BLOCKED' : 'ACTIVE' }), '변경했습니다.')
   emit('changed')
 }
+// [오픈 전 주석] 오픈할 때 안내 문구 되돌리기: 리셋 "첫 로그인 때 본인이 새 비밀번호로 바꿉니다.", 수정 "다음 로그인 때 본인이 비밀번호를 새로 정해야 합니다."
 async function reset(u: any) {
-  if (!(await ask('비밀번호를 리셋할까요?', `${u.name} 님의 비밀번호가 아이디와 같은 값(${u.email})으로 바뀌고, 모든 기기에서 로그아웃됩니다. 첫 로그인 때 본인이 새 비밀번호로 바꿉니다.`, '리셋'))) return
+  if (!(await ask('비밀번호를 리셋할까요?', `${u.name} 님의 비밀번호가 아이디와 같은 값(${u.email})으로 바뀌고, 모든 기기에서 로그아웃됩니다.`, '리셋'))) return
   await attempt(() => api.post(`/admin/users/${u.user_id}/reset-password`), '리셋했습니다.')
   emit('changed')
 }
@@ -61,7 +62,7 @@ async function reset(u: any) {
         <label class="f">새 비밀번호<input v-model="f.password" type="password" :minlength="PW_MIN" maxlength="100" autocomplete="new-password" :placeholder="`바꿀 때만 입력 (${PW_MIN}자 이상)`" /></label>
       </div>
       <p v-if="isSelf()" class="sub small">본인의 관리유형과 상태는 바꿀 수 없습니다.</p>
-      <p v-if="f.password" class="sub small">{{ isSelf() ? '저장하면 다른 기기에서는 로그아웃됩니다.' : '저장하면 모든 기기에서 로그아웃되고, 다음 로그인 때 본인이 비밀번호를 새로 정해야 합니다.' }}</p>
+      <p v-if="f.password" class="sub small">{{ isSelf() ? '저장하면 다른 기기에서는 로그아웃됩니다.' : '저장하면 모든 기기에서 로그아웃됩니다.' }}</p>
       <button class="btn main wide">저장</button>
     </form>
   </Modal>

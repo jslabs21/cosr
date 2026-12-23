@@ -41,7 +41,12 @@ auth.post('/logout', async (c) => {
 })
 
 /** 로그인하지 않았으면 user가 null */
-auth.get('/me', async (c) => c.json({ user: await currentUser(c) }))
+auth.get('/me', async (c) => {
+  const user = await currentUser(c)
+  // [오픈 전 주석] 화면이 비밀번호 변경으로 보내지 않게 N으로 알린다. DB 값은 그대로 두므로, 오픈할 때 아래 한 줄을 지우면 아직 안 바꾼 계정부터 적용된다
+  if (user) user.must_change_pw = 'N'
+  return c.json({ user })
+})
 
 auth.put('/me', async (c) => {
   const u = await currentUser(c)

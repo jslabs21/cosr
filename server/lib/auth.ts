@@ -45,7 +45,8 @@ export function requireRole(...roles: Role[]): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const user = await currentUser(c)
     if (!user) throw new ApiError(401, '로그인이 필요합니다.')
-    if (user.must_change_pw === 'Y') throw new ApiError(403, '비밀번호를 먼저 변경해 주세요.')
+    // [오픈 전 주석] 남이 정한 비밀번호(리셋·임시·관리자 입력)로 로그인하면 바꾸기 전까지 다른 기능을 막는다. 오픈할 때 풀 것
+    // if (user.must_change_pw === 'Y') throw new ApiError(403, '비밀번호를 먼저 변경해 주세요.')
     if (roles.length && !roles.includes(user.role)) throw new ApiError(403, '권한이 없습니다.')
     c.set('user', user)
     await next()
