@@ -4,9 +4,10 @@
 |---|---|---|---|
 | migrations/0001_init.sql | 테이블 22개, 인덱스, 기본 지점 1건, 운영 설정 기본값 | 실행 | 실행 |
 | migrations/0002_login_attempts.sql | 비밀번호 시도 횟수 테이블 | 실행 | 실행 |
+| migrations/0003_users_updated_at.sql | 회원 수정일자 컬럼 | 실행 | 실행 |
 | seed/sample_data.sql | 샘플 데이터(모두 임의 값) | 1회 실행 | **실행 금지** |
 
-DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0003_*.sql`) 파일을 새로 만듭니다.
+DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0004_*.sql`) 파일을 새로 만듭니다.
 
 ## 실행
 `migrations apply`는 아직 실행하지 않은 파일만 순서대로 실행합니다. 운영 DB는 `cosr-prod-db --env production`으로 바꿉니다.

@@ -70,7 +70,7 @@ describe('로그인과 권한', () => {
     expect((await t.call(admin, 'PUT', '/api/admin/users/2/status', { status: 'ACTIVE' })).status).toBe(200)
     expect((await t.call(tk, 'PUT', '/api/admin/users/2/status', { status: 'BLOCKED' })).status).toBe(404)
   })
-  test('S9 비밀번호 시도는 이메일별로 15분에 10번까지', async () => {
+  test('S9 비밀번호 시도는 아이디와 접속 위치별로 15분에 10번까지', async () => {
     const enter = (email: string, password = 'wrong') => t.call(null, 'POST', '/api/login', { email, password })
     await t.db.prepare('DELETE FROM login_attempts').run()
     // 있는 계정과 없는 계정이 같은 응답. 동시에 보내도 10번까지만 확인
@@ -86,7 +86,9 @@ describe('로그인과 권한', () => {
     expect((await enter('b@t.co', 'password1')).status).toBe(429)
     setNow('2027-01-05 08:45:00') // 잠긴 동안 더 시도해도 늘어나지 않음
     expect((await enter('b@t.co', 'password1')).status).toBe(200)
-    expect(await t.val('SELECT count(*) FROM login_attempts')).toBe(1)
+    await cron() // 기한이 지난 기록만 삭제. 방금 로그인한 b의 전체 횟수 1건은 남음
+    expect(await t.val('SELECT sum(try_count) FROM login_attempts')).toBe(1)
+    setNow('2027-01-05 09:00:00')
     await cron()
     expect(await t.val('SELECT count(*) FROM login_attempts')).toBe(0)
   })
@@ -106,6 +108,88 @@ describe('로그인과 권한', () => {
     const r = await enter(temp)
     expect(r.status).toBe(200)
     expect((await t.call(r.body.token, 'PUT', '/api/me/password', { password: temp, new_password: 'newpass12' })).status).toBe(200)
+  })
+  test('S9 한 위치가 잠겨도 다른 위치는 로그인, 아이디 전체는 50번까지', async () => {
+    const { app } = await import('../server/index.ts')
+    const from = async (ip: string, email: string, password = 'wrong') => (await app.request('https://x/api/login', { method: 'POST', body: JSON.stringify({ email, password }), headers: { 'x-client': 'app', 'cf-connecting-ip': ip } }, t.env)).status
+    const hit = async (n: number, ip: string, id: string) => (await Promise.all(Array.from({ length: n }, () => from(ip, id)))).filter((x) => x === 401).length
+    await t.db.prepare('DELETE FROM login_attempts').run()
+    expect(await hit(25, '1.1.1.1', 'b@t.co')).toBe(10)
+    expect(await from('1.1.1.1', 'b@t.co', 'password1')).toBe(429)
+    expect(await from('2.2.2.2', 'b@t.co', 'password1')).toBe(200) // 막힌 15번은 전체 횟수에 들어가지 않음
+    expect(await t.val('SELECT max(try_count) FROM login_attempts')).toBe(11)
+    expect(await hit(10, '2001:db8:1:2::1', 'b@t.co')).toBe(10)
+    expect(await hit(1, '2001:db8:1:2::9', 'b@t.co')).toBe(0) // IPv6는 /64로 묶음
+    let n = 21
+    for (const ip of ['3.3.3.3', '4.4.4.4', '5.5.5.5']) n += await hit(12, ip, 'b@t.co')
+    expect(n).toBe(50)
+    expect(await from('6.6.6.6', 'b@t.co', 'password1')).toBe(429)
+    expect(await from('6.6.6.6', 'a@t.co', 'password1')).toBe(200)
+    // 새 비밀번호를 넣으면 그 아이디의 기록만 모두 풀림
+    expect((await t.call(staff, 'PUT', '/api/admin/users/4', { password: 'password1' })).status).toBe(200)
+    expect(await from('1.1.1.1', 'b@t.co', 'password1')).toBe(200)
+    await t.db.prepare(`UPDATE users SET must_change_pw = 'N' WHERE user_id = 4`).run()
+    b = await t.login('b@t.co')
+    await t.db.prepare(`UPDATE user_sessions SET expires_at = '2099-01-01 00:00:00'`).run()
+  })
+  test('이메일이 아닌 아이디로 직원 등록과 로그인', async () => {
+    for (const email of ['abc', '한글아이디', "a'--1", 'a b c d']) expect((await t.call(admin, 'POST', '/api/admin/staff', { email, name: '직원', phone: '01011112222' })).status).toBe(400)
+    const r = await t.call(admin, 'POST', '/api/admin/staff', { email: 'Tester1', name: '직원', phone: '01011112222' })
+    expect(r.status).toBe(201)
+    expect((await t.call(null, 'POST', '/api/login', { email: ' tester1', password: r.body.temp_password })).status).toBe(200)
+    expect((await t.call(null, 'POST', '/api/signup', { email: 'tester2', password: 'abcd1234', name: '고객', phone: '01011112222' })).status).toBe(400) // 고객 가입은 이메일만
+  })
+  test('회원 수정: 아이디·수정일자 외 모든 항목, 보낸 것만 변경', async () => {
+    // 비밀번호 없이 만든 계정은 관리자가 비밀번호를 넣어야 로그인된다
+    await t.db.prepare(`INSERT INTO users (user_id, email, password_hash, name, phone, role) VALUES (900, 'nopw1', 'NO_LOGIN', '새회원', '01000000000', 'CUSTOMER')`).run()
+    const put = (tk: string, id: number, body: any) => t.call(tk, 'PUT', `/api/admin/users/${id}`, body), row = (id = 900) => t.db.prepare('SELECT * FROM users WHERE user_id = ?').bind(id).first<any>()
+    const enter = (password: string) => t.call(null, 'POST', '/api/login', { email: 'nopw1', password })
+    for (const pw of ['NO_LOGIN', '']) expect((await enter(pw)).status).toBe(401)
+    expect((await row()).updated_at).toBeNull()
+
+    expect((await put(staff, 900, { name: '바꾼이름', phone: '010-9999-8888', created_at: '2026-12-01', email: 'hack@t.co', updated_at: 'x', user_id: 1 })).status).toBe(200)
+    expect(await row()).toMatchObject({ email: 'nopw1', name: '바꾼이름', phone: '01099998888', role: 'CUSTOMER', updated_at: START })
+    expect((await row()).created_at).toMatch(/^2026-12-01 \d\d:/)
+    for (const bad of [{}, { name: '바꾼이름' }, { name: '' }, { phone: 'x' }, { status: 'X' }, { created_at: '2027-02-30' }, { created_at: '2027-01-06' }, { password: '' }, { password: 'short' }]) expect([bad, (await put(admin, 900, bad)).status]).toEqual([bad, 400])
+    expect((await put(admin, 900, { role: 'BOSS' })).status).toBe(400)
+
+    // 남이 넣은 비밀번호는 다음 로그인 때 반드시 변경
+    expect((await put(staff, 900, { password: 'staffset1', must_change_pw: 'N' })).status).toBe(200)
+    const s1 = await enter('staffset1')
+    expect((await t.call(s1.body.token, 'GET', '/api/me')).body.user.must_change_pw).toBe('Y')
+    expect((await put(admin, 900, { password: 'adminset1' })).status).toBe(200)
+    expect((await t.call(s1.body.token, 'GET', '/api/me')).body.user).toBeNull() // 기존 로그인 해제
+    const s2 = (await enter('adminset1')).body.token
+    expect((await t.call(s2, 'GET', '/api/me')).body.user.must_change_pw).toBe('Y')
+    expect(JSON.stringify((await t.call(admin, 'GET', '/api/admin/users?q=nopw1')).body)).not.toMatch(/password_hash|scrypt|adminset1/)
+    expect(await t.val(`SELECT group_concat(detail, '|') FROM audit_logs WHERE action = '회원수정'`)).toBe('이름, 휴대폰, 가입일|비밀번호|비밀번호')
+
+    // 권한: 직원은 고객만, 역할은 최종관리자만, 본인의 역할·상태·비밀번호는 불가
+    expect((await put(a, 900, { name: 'x' })).status).toBe(403)
+    for (const id of [1, 2, 99999]) expect((await put(staff, id, { name: 'x' })).status).toBe(404)
+    expect((await put(staff, 900, { role: 'ADMIN' })).status).toBe(403)
+    for (const body of [{ role: 'STAFF' }, { status: 'BLOCKED' }, { password: 'abcd1234' }]) expect((await put(admin, 1, body)).status).toBe(400)
+    expect((await put(admin, 1, { name: '관리자2', role: 'ADMIN', status: 'ACTIVE' })).status).toBe(200)
+
+    expect((await put(admin, 900, { role: 'ADMIN' })).status).toBe(200)
+    expect((await t.call(s2, 'GET', '/api/me')).body.user).toBeNull()
+    // 최종관리자로 올리면 강한 비밀번호로 바꿔야 쓸 수 있다
+    const s3 = (await enter('adminset1')).body.token
+    expect((await t.call(s3, 'GET', '/api/admin/staff')).status).toBe(403)
+    const mine = (new_password: string) => t.call(s3, 'PUT', '/api/me/password', { password: 'adminset1', new_password })
+    for (const bad of ['short1!', 'xx-NOPW1-9274', 'k01099998888z', 'admin1234!!zz', 'aaaaaaaaaaaaa']) {
+      expect([bad, (await mine(bad)).status]).toEqual([bad, 400])
+      expect([bad, (await put(admin, 900, { password: bad })).status]).toEqual([bad, 400])
+    }
+    expect((await mine('blue-river-7429')).status).toBe(200)
+    for (const p of ['status', 'temp-password']) expect((await t.call(admin, p === 'status' ? 'PUT' : 'POST', `/api/admin/users/900/${p}`, { status: 'BLOCKED' })).status).toBe(404)
+    // 최종관리자 두 명이 동시에 서로를 내려도 한 명은 남는다
+    const both = await Promise.all([put(admin, 900, { role: 'STAFF' }), put(s3, 1, { role: 'STAFF' })])
+    expect(both.filter((x) => x.status === 200)).toHaveLength(1)
+    expect(await t.val(`SELECT count(*) FROM users WHERE role = 'ADMIN' AND status = 'ACTIVE'`)).toBe(1)
+    await t.db.batch([t.db.prepare(`UPDATE users SET role = 'ADMIN', name = '관리자' WHERE user_id = 1`), t.db.prepare(`UPDATE users SET role = 'CUSTOMER', status = 'BLOCKED' WHERE user_id = 900`)])
+    admin = await t.login('admin@t.co')
+    await t.db.prepare(`UPDATE user_sessions SET expires_at = '2099-01-01 00:00:00'`).run()
   })
   test('비밀번호 변경·임시 비밀번호·이용정지 때 푸시 토큰 삭제', async () => {
     const tk = (await t.call(null, 'POST', '/api/signup', { email: 'push@t.co', password: 'abcd1234', name: '푸시', phone: '01012341234' })).body.token

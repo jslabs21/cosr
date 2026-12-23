@@ -20,7 +20,7 @@ async function submit() {
   <div class="page narrow">
     <h1>회원가입</h1>
     <form class="card stack" @submit.prevent="submit">
-      <label class="f">이메일<input v-model="f.email" type="email" autocomplete="username" required /></label>
+      <label class="f">이메일<small>로그인 아이디로 씁니다</small><input v-model="f.email" type="email" autocomplete="username" required /></label>
       <label class="f">비밀번호<small>8자 이상</small><input v-model="f.password" type="password" minlength="8" autocomplete="new-password" required /></label>
       <label class="f">비밀번호 확인<input v-model="again" type="password" autocomplete="new-password" required /></label>
       <label class="f">이름<input v-model="f.name" maxlength="50" autocomplete="name" required /></label>

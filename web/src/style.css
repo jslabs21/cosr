@@ -27,6 +27,7 @@ label.f { display: grid; gap: 6px; font-weight: 600; font-size: 14px; min-width:
 label.f > small { font-weight: 400; color: var(--sub); }
 input:not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea { width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid #c4c9c4; border-radius: 8px; background: #fff; font-size: 16px; font-weight: 400; }
 textarea { min-height: 120px; resize: vertical; }
+input:disabled, select:disabled { background: var(--bg); color: var(--sub); opacity: 1; }
 input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--main); }
 label.ck { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; }
 

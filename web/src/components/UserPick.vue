@@ -10,7 +10,7 @@ const find = () => attempt(async () => { rows.value = (await api.get('/admin/use
 <template>
   <div v-if="user" class="row"><b>{{ user.name }}</b><button type="button" class="btn sm" @click="user = null">바꾸기</button></div>
   <div v-else class="stack">
-    <label class="f">고객 검색<small>이름, 이메일, 휴대폰 번호</small>
+    <label class="f">고객 검색<small>이름, 아이디, 휴대폰 번호</small>
       <span class="row nowrap"><input v-model="q" @keydown.enter.prevent="find" /><button type="button" class="btn" @click="find">검색</button></span></label>
     <p v-if="rows && !rows.length" class="sub">NO DATA</p>
     <div v-if="rows" class="row"><button v-for="u in rows.slice(0, 10)" :key="u.user_id" type="button" class="btn sm" @click="user = u">{{ u.name }} {{ u.phone }}</button></div>

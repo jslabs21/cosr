@@ -16,7 +16,7 @@ async function save() { if (await attempt(async () => { temp.value = (await api.
     <Modal v-if="f" title="직원 등록" small @close="f = null">
       <form class="stack" @submit.prevent="save">
         <label class="f">이름<input v-model="f.name" maxlength="50" required /></label>
-        <label class="f">이메일<input v-model="f.email" type="email" required /></label>
+        <label class="f">아이디<small>영문 소문자·숫자 4자 이상 또는 이메일</small><input v-model="f.email" maxlength="200" autocapitalize="none" autocomplete="off" required /></label>
         <label class="f">휴대폰 번호<input v-model="f.phone" type="tel" required /></label>
         <button class="btn main wide">등록하고 임시 비밀번호 받기</button>
       </form>

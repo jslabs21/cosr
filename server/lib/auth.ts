@@ -63,27 +63,52 @@ export function ipKey(ip: string | undefined): string {
   return `ip6:${all.slice(0, 4).map((x) => parseInt(x, 16).toString(16)).join(':')}`
 }
 
-const PW_TRIES = 10
 const PW_WINDOW_MIN = 15
-export const loginKey = (mail: string) => sha256(`login:${mail}`)
-export const pwChangeKey = (userId: number) => sha256(`pw:${userId}`)
+const PW_TRIES = 10 // 한 접속 위치에서
+const PW_TRIES_ALL = 50 // 아이디 하나에 대해 모든 위치를 합쳐서
+const pwChangeKey = (userId: number) => sha256(`pw:${userId}`)
 
 /**
  * 비밀번호 대입 방지. LOGIN_LIMITER는 근사치라서 D1로 정확히 센다.
- * 동시에 보내도 10번을 넘지 못하도록 비밀번호를 확인하기 전에 먼저 1을 더하고, 맞으면 clearTries로 지운다.
- * 첫 시도부터 15분이 지나면 다시 1부터 센다. 이미 10번이면 저장하지 않으므로 잠금이 늘어나지 않는다.
+ * 동시에 보내도 한도를 넘지 못하도록 비밀번호를 확인하기 전에 먼저 1을 더한다.
+ * 첫 시도부터 15분이 지나면 다시 1부터 센다. 한도에 닿으면 저장하지 않으므로 잠금이 늘어나지 않는다.
  */
-export async function countTry(db: D1Database, key: string) {
+async function countTry(db: D1Database, key: string, max: number) {
   const at = now()
   const row = await one(db, `INSERT INTO login_attempts (key_hash, try_count, reset_at) VALUES (?1, 1, ?2)
     ON CONFLICT (key_hash) DO UPDATE SET
       try_count = CASE WHEN reset_at <= ?3 THEN 1 ELSE try_count + 1 END,
       reset_at  = CASE WHEN reset_at <= ?3 THEN excluded.reset_at ELSE reset_at END
     WHERE reset_at <= ?3 OR try_count < ?4
-    RETURNING try_count`, key, addMinutes(at, PW_WINDOW_MIN), at, PW_TRIES)
+    RETURNING try_count`, key, addMinutes(at, PW_WINDOW_MIN), at, max)
   if (!row) throw new ApiError(429, `비밀번호 시도가 너무 많습니다. 최대 ${PW_WINDOW_MIN}분 뒤에 다시 시도해 주세요.`)
 }
-export const clearTries = (db: D1Database, key: string) => db.prepare('DELETE FROM login_attempts WHERE key_hash = ?').bind(key)
+
+/**
+ * 로그인 시도를 두 단계로 센다. 아이디는 추측하기 쉬워서 아이디만으로 잠그면 남이 일부러 잠글 수 있다.
+ *   1) 아이디 + 접속 위치: 10번. 맞으면 지운다
+ *   2) 아이디 전체: 50번. 1)을 통과한 시도만 세므로 한 위치가 다 쓰지 못한다
+ * 없는 아이디도 똑같이 세어 가입 여부가 드러나지 않게 한다. 돌려주는 값은 맞았을 때 1)을 지우는 문장
+ */
+export async function countLogin(c: Ctx, id: string): Promise<D1PreparedStatement> {
+  const db = c.env.DB, head = sha256(`login:${id}`)
+  const here = `${head}:${sha256(`${id}|${ipKey(c.req.header('cf-connecting-ip'))}`)}`
+  await countTry(db, here, PW_TRIES)
+  await countTry(db, `${head}:all`, PW_TRIES_ALL)
+  return db.prepare('DELETE FROM login_attempts WHERE key_hash = ?').bind(here)
+}
+
+export async function countPwChange(c: Ctx, userId: number): Promise<D1PreparedStatement> {
+  const key = pwChangeKey(userId)
+  await countTry(c.env.DB, key, PW_TRIES)
+  return c.env.DB.prepare('DELETE FROM login_attempts WHERE key_hash = ?').bind(key)
+}
+
+/** 관리자가 비밀번호를 새로 정했을 때 그 계정의 시도 기록을 모두 지운다 (';'는 ':' 바로 다음 글자) */
+export function clearTries(db: D1Database, id: string, userId: number): D1PreparedStatement {
+  const head = sha256(`login:${id}`)
+  return db.prepare('DELETE FROM login_attempts WHERE (key_hash >= ? AND key_hash < ?) OR key_hash = ?').bind(`${head}:`, `${head};`, pwChangeKey(userId))
+}
 
 /** 반복 요청 제한(근사치): 대량 로그인·가입·신청 방지 */
 export async function limitTry(c: Ctx, ...keys: string[]) {

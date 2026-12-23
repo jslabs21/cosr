@@ -23,7 +23,7 @@ async function change() {
     <h1>내 정보</h1>
     <p v-if="forced" class="warn">임시 비밀번호로 로그인했습니다. 새 비밀번호로 바꾼 뒤 이용할 수 있습니다.</p>
     <form v-else class="card stack" @submit.prevent="save">
-      <label class="f">이메일<input :value="auth.user?.email" disabled /></label>
+      <label class="f">아이디<input :value="auth.user?.email" disabled /></label>
       <label class="f">이름<input v-model="me.name" maxlength="50" required /></label>
       <label class="f">휴대폰 번호<input v-model="me.phone" type="tel" required /></label>
       <button class="btn main">저장</button>
@@ -31,7 +31,7 @@ async function change() {
     <form class="card stack" @submit.prevent="change">
       <h2>비밀번호 변경</h2>
       <label class="f">현재 비밀번호<input v-model="pw.password" type="password" autocomplete="current-password" required /></label>
-      <label class="f">새 비밀번호<small>8자 이상</small><input v-model="pw.new_password" type="password" minlength="8" autocomplete="new-password" required /></label>
+      <label class="f">새 비밀번호<small>{{ auth.isAdmin ? '12자 이상, 아이디·쉬운 단어 제외' : '8자 이상' }}</small><input v-model="pw.new_password" type="password" minlength="8" autocomplete="new-password" required /></label>
       <label class="f">새 비밀번호 확인<input v-model="again" type="password" autocomplete="new-password" required /></label>
       <button class="btn main">변경</button>
     </form>

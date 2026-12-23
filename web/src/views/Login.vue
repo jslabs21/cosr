@@ -20,7 +20,7 @@ async function submit() {
     <img src="/img/lounge.webp" alt="" />
     <form class="stack" @submit.prevent="submit">
       <h1>로그인</h1>
-      <label class="f">이메일<input v-model="f.email" type="email" autocomplete="username" required /></label>
+      <label class="f">아이디 (이메일)<input v-model="f.email" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
       <label class="f">비밀번호<input v-model="f.password" type="password" autocomplete="current-password" required /></label>
       <button class="btn main wide" :disabled="busy">로그인</button>
       <p class="sub">처음이신가요? <RouterLink :to="{ path: '/signup', query: route.query }">회원가입</RouterLink></p>

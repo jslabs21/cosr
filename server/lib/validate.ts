@@ -53,10 +53,31 @@ export function password(b: Body, key: string): string {
   return v
 }
 
+/** 최종관리자 비밀번호. 아이디가 추측하기 쉬워 더 엄격하게 확인한다 (scripts/create-admin.mjs에도 같은 규칙) */
+export function strongPassword(pw: string, id: string, tel: string) {
+  const v = pw.toLowerCase(), name = id.split('@')[0], head = name.length < 4 ? id : name // 'a@b.co'의 a처럼 짧으면 전체로 비교
+  if (pw.length < 12) throw new ApiError(400, '최종관리자 비밀번호는 12자 이상이어야 합니다.')
+  if (v.includes(head) || v.includes(tel)) throw new ApiError(400, '최종관리자 비밀번호에 아이디나 휴대폰 번호를 넣을 수 없습니다.')
+  if (new Set(v).size < 6 || /admin|passw|qwer|asdf|12345|abcd|1q2w|test1|관리자/.test(v)) throw new ApiError(400, '추측하기 쉬운 비밀번호입니다. 다른 비밀번호를 입력해 주세요.')
+}
+
 export function email(b: Body): string {
   const v = text(b, 'email', '이메일', 200).toLowerCase()
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new ApiError(400, '이메일 형식을 확인해 주세요.')
   return v
+}
+
+/** 로그인 아이디. users.email에 저장하며 이메일이 아니어도 된다 */
+export function loginId(b: Body): string {
+  const v = text(b, 'email', '아이디', 200).toLowerCase()
+  if (!/^[a-z0-9][a-z0-9._-]{3,49}$/.test(v) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new ApiError(400, '아이디는 영문 소문자·숫자 4자 이상이거나 이메일이어야 합니다.')
+  return v
+}
+
+/** 정해진 값 중 하나인지 확인 */
+export function pick<T extends string>(b: Body, key: string, label: string, list: readonly T[]): T {
+  if (!list.includes(b[key] as T)) throw new ApiError(400, `${label} 값을 확인해 주세요.`)
+  return b[key] as T
 }
 
 export function phone(b: Body): string {

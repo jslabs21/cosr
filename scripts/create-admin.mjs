@@ -5,12 +5,16 @@ import { createInterface } from 'node:readline/promises'
 import { hashPassword } from './hash.mjs'
 
 const rl = createInterface({ input: process.stdin, output: process.stdout })
-const email = (await rl.question('이메일: ')).trim().toLowerCase()
+const email = (await rl.question('아이디(영문 소문자·숫자 4자 이상 또는 이메일): ')).trim().toLowerCase()
 const name = (await rl.question('이름: ')).trim()
 const phone = (await rl.question('휴대폰 번호(숫자만): ')).replace(/\D/g, '')
-const pw = await rl.question('비밀번호(8자 이상, 화면에 보입니다): ')
+const pw = await rl.question('비밀번호(12자 이상, 화면에 보입니다): ')
 rl.close()
-if (!/^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(email) || !name || !phone || pw.length < 8) { console.error('입력값을 확인해 주세요.'); process.exit(1) }
+const idOk = /^[a-z0-9][a-z0-9._-]{3,49}$/.test(email) || /^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(email)
+// server/lib/validate.ts의 strongPassword와 같은 규칙
+const v = pw.toLowerCase(), local = email.split('@')[0], head = local.length < 4 ? email : local
+const easy = v.includes(head) || v.includes(phone) || new Set(v).size < 6 || /admin|passw|qwer|asdf|12345|abcd|1q2w|test1|관리자/.test(v)
+if (!idOk || !name || !phone || pw.length < 12 || easy) { console.error('입력값을 확인해 주세요. 비밀번호에 아이디, 휴대폰 번호, 쉬운 단어는 넣을 수 없습니다.'); process.exit(1) }
 mkdirSync('.tmp', { recursive: true })
 writeFileSync('.tmp/admin.sql', `INSERT INTO users (email, password_hash, name, phone, role) VALUES ('${email}', '${hashPassword(pw)}', '${name.replaceAll("'", "''")}', '${phone}', 'ADMIN');\n`)
 console.log('\n.tmp/admin.sql을 만들었습니다. 아래 명령을 실행한 뒤 파일을 지워 주세요.')

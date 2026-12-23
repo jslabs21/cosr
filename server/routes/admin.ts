@@ -1,13 +1,13 @@
 import { Hono } from 'hono'
 import { ApiError, type AppEnv, type Ctx } from '../env.ts'
-import { clearTries, loginKey, pwChangeKey, requireRole } from '../lib/auth.ts'
+import { clearTries, requireRole } from '../lib/auth.ts'
 import { decryptAccount, encryptAccount, hashPassword, tempPassword } from '../lib/crypto.ts'
 import { all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { attachSuggested } from '../lib/deposits.ts'
 import { like, paged } from '../lib/list.ts'
 import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, ORDER_SQL, refundable, refundStmts, type OrderRow } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
-import { date, dateTime, email, idParam, int, optText, phone, readBody, text, yn, type Body } from '../lib/validate.ts'
+import { date, dateTime, idParam, int, loginId, optText, password, phone, pick, readBody, strongPassword, text, yn, type Body } from '../lib/validate.ts'
 import { bankAdmin } from './bankadmin.ts'
 
 /** 직원·최종관리자 API. 최종관리자 전용은 라우트마다 owner를 붙인다 */
@@ -341,14 +341,14 @@ admin.delete('/closures/:id', async (c) => {
 })
 
 // ── 고객·직원 ────────────────────────────────────────
-const USER_COLS = 'user_id, email, name, phone, role, status, must_change_pw, created_at'
+const USER_COLS = 'user_id, email, name, phone, role, status, must_change_pw, created_at, updated_at'
 admin.get('/users', async (c) => paged(c, `SELECT ${USER_COLS} FROM users WHERE role = 'CUSTOMER'
   AND (name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\' OR phone LIKE ?1 ESCAPE '\\') ORDER BY user_id DESC`, like(c)))
 admin.get('/staff', owner, async (c) => c.json({ list: await all(c.env.DB, `SELECT ${USER_COLS} FROM users WHERE role IN ('STAFF','ADMIN') ORDER BY role, user_id`) }))
 
 admin.post('/staff', owner, async (c) => {
   const b = await readBody(c), pw = tempPassword()
-  const mail = email(b)
+  const mail = loginId(b)
   try {
     await runChecked(c, [
       c.env.DB.prepare(`INSERT INTO users (email, password_hash, name, phone, role, must_change_pw, created_at) VALUES (?, ?, ?, ?, 'STAFF', 'Y', ?)`)
@@ -356,7 +356,7 @@ admin.post('/staff', owner, async (c) => {
       audit(c.env.DB, uid(c), '직원등록', 'users', mail),
     ])
   } catch (e) {
-    if (isUnique(e)) throw new ApiError(409, '이미 가입된 이메일입니다.')
+    if (isUnique(e)) throw new ApiError(409, '이미 있는 아이디입니다.')
     throw e
   }
   return c.json({ temp_password: pw }, 201)
@@ -371,11 +371,60 @@ async function targetUser(c: Ctx): Promise<number> {
   return id
 }
 
+/**
+ * 회원 정보 수정. 보낸 항목만 바꾸고, 아이디와 수정일자는 바꿀 수 없다.
+ * 직원은 고객만, 최종관리자는 모두. 역할은 최종관리자만 바꾼다.
+ * 본인의 역할·상태·비밀번호는 여기서 못 바꾸므로 최종관리자가 한 명도 남지 않는 일은 없다.
+ */
+admin.put('/users/:id', async (c) => {
+  const id = idParam(c), db = c.env.DB, me = c.get('user'), isOwner = me.role === 'ADMIN', self = id === me.user_id
+  const old = await one<Record<string, string>>(db, 'SELECT email, name, phone, role, status, created_at FROM users WHERE user_id = ?', id)
+  if (!old || (!isOwner && old.role !== 'CUSTOMER')) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
+  const b = await readBody(c), set: Record<string, string> = {}, log: string[] = []
+  const change = (col: string, label: string, v: string, detail = label) => { if (v !== old[col]) { set[col] = v; log.push(detail) } }
+
+  if (b.name !== undefined) change('name', '이름', text(b, 'name', '이름', 50))
+  if (b.phone !== undefined) change('phone', '휴대폰', phone(b))
+  if (b.created_at !== undefined) {
+    const day = date(b, 'created_at', '가입일')
+    if (day > today()) throw new ApiError(400, '가입일은 오늘까지 입력할 수 있습니다.')
+    change('created_at', '가입일', day + old.created_at.slice(10))
+  }
+  if (b.status !== undefined) { const v = pick(b, 'status', '상태', ['ACTIVE', 'BLOCKED', 'LEFT']); change('status', '상태', v, `상태 ${old.status} → ${v}`) }
+  if (b.role !== undefined) { const v = pick(b, 'role', '역할', ['CUSTOMER', 'STAFF', 'ADMIN']); change('role', '역할', v, `역할 ${old.role} → ${v}`) }
+  if (set.role && !isOwner) throw new ApiError(403, '역할은 최종관리자만 바꿀 수 있습니다.')
+  const newPw = b.password !== undefined
+  if (self && (newPw || set.role || set.status)) throw new ApiError(400, '본인의 역할과 상태는 바꿀 수 없습니다. 비밀번호는 내 정보에서 바꿔 주세요.')
+  const toAdmin = (set.role ?? old.role) === 'ADMIN'
+  if (newPw) {
+    const pw = password(b, 'password')
+    if (toAdmin) strongPassword(pw, old.email, set.phone ?? old.phone)
+    set.password_hash = await hashPassword(pw)
+    log.push('비밀번호')
+  }
+  // 남이 정한 비밀번호는 첫 로그인 때 본인이 바꾼다. 최종관리자로 올린 계정도 강한 비밀번호로 바꾼다
+  if (newPw || (set.role && toAdmin)) set.must_change_pw = 'Y'
+  if (!log.length) throw new ApiError(400, '바뀐 내용이 없습니다.')
+
+  const cols = Object.keys(set) // 위에서 정한 컬럼 이름만 들어간다
+  const logout = newPw || set.role || (set.status && set.status !== 'ACTIVE')
+  await runChecked(c, [
+    // 그 사이 대상의 역할이 바뀌었거나 내 권한이 없어졌으면 0건
+    db.prepare(`UPDATE users SET ${cols.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE user_id = ? AND role = ?
+      AND EXISTS (SELECT 1 FROM users m WHERE m.user_id = ? AND m.role = ? AND m.status = 'ACTIVE')`)
+      .bind(...Object.values(set), now(), id, old.role, me.user_id, me.role),
+    audit(db, me.user_id, '회원수정', 'users', id, log.join(', ')),
+    ...(logout ? [db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id), db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id)] : []),
+    ...(newPw ? [clearTries(db, old.email, id)] : []),
+  ])
+  return c.json({ ok: true })
+})
+
 admin.put('/users/:id/status', async (c) => {
   const id = await targetUser(c), db = c.env.DB
   const st = (await readBody(c)).status === 'BLOCKED' ? 'BLOCKED' : 'ACTIVE'
   await runChecked(c, [
-    db.prepare(`UPDATE users SET status = ? WHERE user_id = ? AND status <> 'LEFT'`).bind(st, id),
+    db.prepare(`UPDATE users SET status = ?, updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role <> 'ADMIN'`).bind(st, now(), id),
     audit(db, uid(c), st === 'BLOCKED' ? '이용정지' : '정지해제', 'users', id),
     db.prepare(`DELETE FROM user_sessions WHERE user_id = ? AND ? = 'BLOCKED'`).bind(id, st),
     db.prepare(`DELETE FROM device_tokens WHERE user_id = ? AND ? = 'BLOCKED'`).bind(id, st),
@@ -387,12 +436,11 @@ admin.post('/users/:id/temp-password', async (c) => {
   const id = await targetUser(c), db = c.env.DB, pw = tempPassword()
   const { email } = (await one<{ email: string }>(db, 'SELECT email FROM users WHERE user_id = ?', id))!
   await runChecked(c, [
-    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y' WHERE user_id = ? AND status <> 'LEFT'`).bind(await hashPassword(pw), id),
+    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y', updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role <> 'ADMIN'`).bind(await hashPassword(pw), now(), id),
     audit(db, uid(c), '임시비밀번호발급', 'users', id),
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id),
-    clearTries(db, loginKey(email)), // 비밀번호를 여러 번 틀려 잠긴 사람도 바로 로그인
-    clearTries(db, pwChangeKey(id)),
+    clearTries(db, email, id), // 비밀번호를 여러 번 틀려 잠긴 사람도 바로 로그인
   ])
   return c.json({ temp_password: pw })
 })
