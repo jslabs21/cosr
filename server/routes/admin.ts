@@ -441,8 +441,9 @@ admin.post('/users/:id/reset-password', async (c) => {
   if (!t || (me.role !== 'ADMIN' && t.role !== 'CUSTOMER')) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
   if (id === me.user_id) throw new ApiError(400, '본인 비밀번호는 내 정보에서 바꿔 주세요.')
   await runChecked(c, [
-    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y', updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role = ?`)
-      .bind(await hashPassword(t.email.slice(0, 100)), now(), id, t.role), // 로그인도 비밀번호를 100자까지만 읽는다
+    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y', updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role = ?
+      AND EXISTS (SELECT 1 FROM users m WHERE m.user_id = ? AND m.role = ? AND m.status = 'ACTIVE')`)
+      .bind(await hashPassword(t.email.slice(0, 100)), now(), id, t.role, me.user_id, me.role), // 로그인도 비밀번호를 100자까지만 읽는다
     abortIfNone(db),
     audit(db, me.user_id, '비밀번호리셋', 'users', id),
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id),

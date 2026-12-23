@@ -224,6 +224,11 @@ describe('로그인과 권한', () => {
       expect(await state()).toBe(promoted)
       await reset()
     }
+    // 처리하는 사이 요청한 직원의 권한이 없어짐
+    const before = await state()
+    expect(await race(`UPDATE users SET role = 'CUSTOMER' WHERE user_id = 2`, () => t.call(staff, 'POST', '/api/admin/users/901/reset-password'))).toBe(409)
+    await t.db.prepare(`UPDATE users SET role = 'STAFF' WHERE user_id = 2`).run()
+    expect(await state()).toBe(before)
     // 본인이 바꾸는 사이: 최종관리자로 승격 / 관리자가 비밀번호 교체 / 변경 요구
     for (const sql of [`UPDATE users SET role = 'ADMIN' WHERE user_id = 901`, `UPDATE users SET password_hash = 'NO_LOGIN' WHERE user_id = 901`, `UPDATE users SET must_change_pw = 'Y' WHERE user_id = 901`]) {
       await t.db.prepare(sql).run(); const want = await state(); await reset()
