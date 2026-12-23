@@ -63,7 +63,6 @@ auth.put('/me/password', async (c) => {
   const row = await one<{ password_hash: string }>(c.env.DB, 'SELECT password_hash FROM users WHERE user_id = ?', u.user_id)
   if (!(await verifyPassword(cur, row!.password_hash))) throw new ApiError(400, '현재 비밀번호가 맞지 않습니다.')
   await clear.run()
-  if (cur === next) throw new ApiError(400, '현재와 다른 비밀번호를 입력해 주세요.')
   // 확인하는 사이 관리자가 비밀번호나 역할을 바꿨으면 덮어쓰지 않는다
   await runChecked(c, [
     c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'N', updated_at = ?

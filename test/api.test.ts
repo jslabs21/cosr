@@ -61,8 +61,8 @@ describe('로그인과 권한', () => {
     const r = await t.call(admin, 'POST', '/api/admin/staff', { email: 's2@t.co', name: '직원2', phone: '01011112222' })
     const tk = (await t.call(null, 'POST', '/api/login', { email: 's2@t.co', password: r.body.temp_password })).body.token
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
-    // 임시 비밀번호를 그대로 다시 쓸 수 없다 (배열로 보내 비교를 피하는 경우 포함)
-    for (const password of [r.body.temp_password, [r.body.temp_password], undefined]) expect((await t.call(tk, 'PUT', '/api/me/password', { password, new_password: r.body.temp_password })).status).toBe(400)
+    // 현재 비밀번호가 문자열이 아니면 거절
+    for (const password of [[r.body.temp_password], undefined]) expect((await t.call(tk, 'PUT', '/api/me/password', { password, new_password: r.body.temp_password })).status).toBe(400)
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
     expect((await t.call(tk, 'PUT', '/api/me/password', { password: r.body.temp_password, new_password: 'newpass12' })).status).toBe(200)
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(200)
@@ -108,9 +108,11 @@ describe('로그인과 권한', () => {
     const r = await enter(mail) // 리셋 비밀번호는 아이디와 같다
     expect(r.status).toBe(200)
     expect((await t.call(r.body.token, 'GET', '/api/my/orders')).status).toBe(403) // 바꾸기 전에는 다른 기능을 못 씀
-    for (const new_password of [mail, 'abc']) expect((await t.call(r.body.token, 'PUT', '/api/me/password', { password: mail, new_password })).status).toBe(400)
-    expect((await t.call(r.body.token, 'PUT', '/api/me/password', { password: mail, new_password: '1234' })).status).toBe(200)
+    const change = async (password: string, new_password: string) => (await t.call(r.body.token, 'PUT', '/api/me/password', { password, new_password })).status
+    expect(await change(mail, 'abc')).toBe(400)
+    expect(await change(mail, mail)).toBe(200) // 현재와 같은 비밀번호도 쓸 수 있다
     expect((await t.call(r.body.token, 'GET', '/api/my/orders')).status).toBe(200)
+    expect(await change(mail, '1234')).toBe(200)
     expect((await enter('1234')).status).toBe(200)
   })
   test('S9 한 위치가 잠겨도 다른 위치는 로그인, 아이디 전체는 50번까지', async () => {
