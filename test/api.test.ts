@@ -147,6 +147,20 @@ describe('로그인과 권한', () => {
     expect((await t.call(null, 'POST', '/api/login', { email: ' tester1', password: r.body.temp_password })).status).toBe(200)
     expect((await t.call(null, 'POST', '/api/signup', { email: 'tester2', password: 'abcd1234', name: '고객', phone: '01011112222' })).status).toBe(400) // 고객 가입은 이메일만
   })
+  test('회원 검색: user_id·아이디·이메일·이름·휴대폰, 상태와 관리유형', async () => {
+    const ids = async (tk: string, qs: string) => (await t.call(tk, 'GET', `/api/admin/users?${qs}`)).body.list.map((u: any) => u.user_id)
+    await t.db.prepare(`INSERT INTO users (user_id, email, password_hash, name, phone, role, status) VALUES
+      (800, 'boss1', 'NO_LOGIN', '박대표', '01055556666', 'ADMIN', 'ACTIVE'), (801, 'find@t.co', 'NO_LOGIN', '최고객', '01000008007', 'CUSTOMER', 'LEFT'), (8007, 'other1', 'NO_LOGIN', '오직원', '01012340000', 'STAFF', 'BLOCKED')`).run()
+    for (const [q, id] of [['800', 800], ['boss1', 800], ['BOSS1', 800], ['박대표', 800], ['010-5555-6666', 800], ['find@', 801]] as const) expect([q, (await ids(admin, `q=${encodeURIComponent(q)}`))[0]]).toEqual([q, id])
+    expect(await ids(admin, 'q=8007')).toEqual([8007, 801]) // user_id가 같은 회원이 먼저, 휴대폰에 들어 있는 회원이 다음
+    expect(await ids(admin, 'q=80&role=ADMIN')).toEqual([])
+    expect(await ids(admin, 'role=ADMIN')).toEqual([800, 1])
+    expect(await ids(admin, 'status=LEFT&role=CUSTOMER')).toEqual([801])
+    expect(await ids(admin, 'status=BLOCKED&role=STAFF')).toEqual([8007])
+    // 직원은 관리유형을 바꿔 보내도 고객만 보인다
+    for (const qs of ['q=800', 'q=boss1', 'role=ADMIN&q=boss1', 'role=STAFF&q=8007&status=BLOCKED']) expect((await ids(staff, qs)).filter((x: number) => x !== 801)).toEqual([])
+    await t.db.prepare('DELETE FROM users WHERE user_id IN (800, 801, 8007)').run()
+  })
   test('회원 수정: 아이디·수정일자 외 모든 항목, 보낸 것만 변경', async () => {
     // 비밀번호 없이 만든 계정은 관리자가 비밀번호를 넣어야 로그인된다
     await t.db.prepare(`INSERT INTO users (user_id, email, password_hash, name, phone, role) VALUES (900, 'nopw1', 'NO_LOGIN', '새회원', '01000000000', 'CUSTOMER')`).run()

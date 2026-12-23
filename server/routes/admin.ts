@@ -342,8 +342,14 @@ admin.delete('/closures/:id', async (c) => {
 
 // ── 고객·직원 ────────────────────────────────────────
 const USER_COLS = 'user_id, email, name, phone, role, status, must_change_pw, created_at, updated_at'
-admin.get('/users', async (c) => paged(c, `SELECT ${USER_COLS} FROM users WHERE role = 'CUSTOMER'
-  AND (name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\' OR phone LIKE ?1 ESCAPE '\\') ORDER BY user_id DESC`, like(c)))
+/** 회원 검색: user_id(정확히 일치), 아이디·이메일, 이름, 휴대폰. 직원에게는 고객만 보인다 */
+admin.get('/users', async (c) => {
+  const role = c.get('user').role === 'ADMIN' ? (c.req.query('role') ?? '') : 'CUSTOMER'
+  const tel = like(c, (q) => (/^[\d\s-]*\d[\d\s-]*$/.test(q) ? q.replace(/[\s-]/g, '') : q)) // 010-1234-5678도 찾는다
+  return paged(c, `SELECT ${USER_COLS} FROM users WHERE (?2 = '' OR role = ?2) AND (?3 = '' OR status = ?3)
+    AND (name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\' OR phone LIKE ?4 ESCAPE '\\' OR CAST(user_id AS TEXT) = ?5)
+    ORDER BY CAST(user_id AS TEXT) = ?5 DESC, user_id DESC`, like(c), role, c.req.query('status') ?? '', tel, (c.req.query('q') ?? '').trim())
+})
 admin.get('/staff', owner, async (c) => c.json({ list: await all(c.env.DB, `SELECT ${USER_COLS} FROM users WHERE role IN ('STAFF','ADMIN') ORDER BY role, user_id`) }))
 
 admin.post('/staff', owner, async (c) => {

@@ -8,7 +8,7 @@ import { ask, attempt } from '../lib/ui'
 import DataGrid from './DataGrid.vue'
 import Modal from './Modal.vue'
 /** 고객·직원 목록 공통: 수정, 이용정지, 비밀번호 리셋 */
-defineProps<{ rows: any[]; loading: boolean; staff?: boolean }>()
+defineProps<{ rows: any[]; loading: boolean; showRole?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const auth = useAuth()
 const old = ref<any>(null), f = ref<any>(null) // 원래 값과 입력 중인 값
@@ -21,7 +21,7 @@ async function save() {
   const body: any = {} // 바뀐 항목만 보낸다
   for (const k of ['name', 'phone', 'role', 'status', 'created_at']) if (f.value[k] !== old.value[k]) body[k] = f.value[k]
   if (f.value.password) body.password = f.value.password
-  if (body.role && !(await ask('역할을 바꿀까요?', `${f.value.name} 님의 메뉴와 권한이 바뀌고, 다시 로그인해야 합니다.`, '변경'))) return
+  if (body.role && !(await ask('관리유형을 바꿀까요?', `${f.value.name} 님의 메뉴와 권한이 바뀌고, 다시 로그인해야 합니다.`, '변경'))) return
   if (!(await attempt(() => api.put(`/admin/users/${old.value.user_id}`, body), '저장했습니다.'))) return
   if (isSelf()) await auth.load()
   f.value = null
@@ -40,8 +40,8 @@ async function reset(u: any) {
 }
 </script>
 <template>
-  <DataGrid :rows="rows" :loading="loading" :cols="[...(staff ? [{ key: 'role', name: '역할' }] : []), { key: 'name', name: '이름' }, { key: 'email', name: '아이디' }, { key: 'phone', name: '휴대폰' }, { key: 'status', name: '상태' }, { key: 'created_at', name: '가입일' }, { key: 'updated_at', name: '수정일자' }, { key: 'x', name: '관리' }]">
-    <template #role="{ row }">{{ row.role === 'ADMIN' ? '최종관리자' : '직원' }}</template>
+  <DataGrid :rows="rows" :loading="loading" :cols="[{ key: 'user_id', name: 'user_id' }, ...(showRole ? [{ key: 'role', name: '관리유형' }] : []), { key: 'name', name: '이름' }, { key: 'email', name: '이메일(로그인 아이디)' }, { key: 'phone', name: '휴대폰' }, { key: 'status', name: '상태' }, { key: 'created_at', name: '가입일' }, { key: 'updated_at', name: '수정일자' }, { key: 'x', name: '관리' }]">
+    <template #role="{ row }">{{ ({ ADMIN: '최종관리자', STAFF: '직원', CUSTOMER: '고객' } as any)[row.role] }}</template>
     <template #status="{ row }"><span class="badge" :class="row.status === 'ACTIVE' ? 'green' : 'red'">{{ ({ ACTIVE: '이용 중', BLOCKED: '정지', LEFT: '탈퇴' } as any)[row.status] }}</span></template>
     <template #created_at="{ row }"><span class="num">{{ row.created_at.slice(0, 10) }}</span></template>
     <template #updated_at="{ row }"><span class="num">{{ ymdhm(row.updated_at) }}</span></template>
@@ -50,16 +50,17 @@ async function reset(u: any) {
   <Modal v-if="f" title="회원 정보 수정" @close="f = null">
     <form class="stack" autocomplete="off" @submit.prevent="save">
       <div class="cols">
-        <label class="f">아이디<input :value="f.email" disabled /></label>
+        <label class="f">user_id<input :value="f.user_id" disabled /></label>
+        <label class="f">이메일(로그인 아이디)<input :value="f.email" disabled /></label>
         <label class="f">수정일자<input :value="ymdhm(f.updated_at)" disabled /></label>
         <label class="f">이름<input v-model="f.name" maxlength="50" required /></label>
         <label class="f">휴대폰 번호<input v-model="f.phone" type="tel" required /></label>
-        <label class="f">역할<select v-model="f.role" :disabled="!auth.isAdmin || isSelf()"><option value="CUSTOMER">고객</option><option value="STAFF">직원</option><option value="ADMIN">최종관리자</option></select></label>
+        <label class="f">관리유형<select v-model="f.role" :disabled="!auth.isAdmin || isSelf()"><option value="CUSTOMER">고객</option><option value="STAFF">직원</option><option value="ADMIN">최종관리자</option></select></label>
         <label class="f">상태<select v-model="f.status" :disabled="isSelf()"><option value="ACTIVE">이용 중</option><option value="BLOCKED">정지</option><option value="LEFT">탈퇴</option></select></label>
         <label class="f">가입일<input v-model="f.created_at" type="date" :max="todayKst()" required /></label>
         <label class="f">새 비밀번호<input v-model="f.password" type="password" :minlength="PW_MIN" maxlength="100" autocomplete="new-password" :placeholder="`바꿀 때만 입력 (${PW_MIN}자 이상)`" /></label>
       </div>
-      <p v-if="isSelf()" class="sub small">본인의 역할과 상태는 바꿀 수 없습니다.</p>
+      <p v-if="isSelf()" class="sub small">본인의 관리유형과 상태는 바꿀 수 없습니다.</p>
       <p v-if="f.password" class="sub small">{{ isSelf() ? '저장하면 다른 기기에서는 로그아웃됩니다.' : '저장하면 모든 기기에서 로그아웃되고, 다음 로그인 때 본인이 비밀번호를 새로 정해야 합니다.' }}</p>
       <button class="btn main wide">저장</button>
     </form>

@@ -14,4 +14,4 @@ export async function paged(c: Ctx, sql: string, ...args: (string | number | nul
 }
 
 /** 검색어(q). %와 _는 글자 그대로 찾는다 */
-export const like = (c: Ctx) => `%${(c.req.query('q') ?? '').trim().replace(/[\\%_]/g, '\\$&')}%`
+export const like = (c: Ctx, change = (q: string) => q) => `%${change((c.req.query('q') ?? '').trim()).replace(/[\\%_]/g, '\\$&')}%`

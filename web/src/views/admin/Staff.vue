@@ -12,7 +12,7 @@ async function save() { if (await attempt(async () => { temp.value = (await api.
 <template>
   <div class="page">
     <div class="row between"><h1>직원 계정</h1><button class="btn main" @click="f = { name: '', email: '', phone: '' }">직원 등록</button></div>
-    <UserTable staff :rows="rows" :loading="loading" @changed="load" />
+    <UserTable show-role :rows="rows" :loading="loading" @changed="load" />
     <Modal v-if="f" title="직원 등록" small @close="f = null">
       <form class="stack" @submit.prevent="save">
         <label class="f">이름<input v-model="f.name" maxlength="50" required /></label>
