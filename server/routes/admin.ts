@@ -7,7 +7,7 @@ import { attachSuggested } from '../lib/deposits.ts'
 import { like, paged } from '../lib/list.ts'
 import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, ORDER_SQL, refundable, refundStmts, type OrderRow } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
-import { date, dateTime, idParam, int, loginId, optText, password, phone, pick, readBody, strongPassword, text, yn, type Body } from '../lib/validate.ts'
+import { date, dateTime, idParam, int, loginId, optText, password, phone, pick, readBody, text, yn, type Body } from '../lib/validate.ts'
 import { bankAdmin } from './bankadmin.ts'
 
 /** 직원·최종관리자 API. 최종관리자 전용은 라우트마다 owner를 붙인다 */
@@ -365,7 +365,7 @@ admin.post('/staff', owner, async (c) => {
 /** 직원은 고객만, 최종관리자는 고객과 직원을 관리. 최종관리자 계정은 대상이 아님 */
 async function targetUser(c: Ctx) {
   const id = idParam(c)
-  const t = await one<{ role: string; email: string }>(c.env.DB, 'SELECT role, email FROM users WHERE user_id = ?', id)
+  const t = await one<{ role: string }>(c.env.DB, 'SELECT role FROM users WHERE user_id = ?', id)
   const roles = c.get('user').role === 'ADMIN' ? ['CUSTOMER', 'STAFF'] : ['CUSTOMER']
   if (!t || !roles.includes(t.role)) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
   return { id, ...t }
@@ -396,15 +396,11 @@ admin.put('/users/:id', async (c) => {
   if (set.role && !isOwner) throw new ApiError(403, '역할은 최종관리자만 바꿀 수 있습니다.')
   const newPw = b.password !== undefined
   if (self && (newPw || set.role || set.status)) throw new ApiError(400, '본인의 역할과 상태는 바꿀 수 없습니다. 비밀번호는 내 정보에서 바꿔 주세요.')
-  const toAdmin = (set.role ?? old.role) === 'ADMIN'
   if (newPw) {
-    const pw = password(b, 'password')
-    if (toAdmin) strongPassword(pw, old.email, set.phone ?? old.phone)
-    set.password_hash = await hashPassword(pw)
+    set.password_hash = await hashPassword(password(b, 'password'))
+    set.must_change_pw = 'Y' // 남이 정한 비밀번호는 첫 로그인 때 본인이 바꾼다
     log.push('비밀번호')
   }
-  // 남이 정한 비밀번호는 첫 로그인 때 본인이 바꾼다. 최종관리자로 올린 계정도 강한 비밀번호로 바꾼다
-  if (newPw || (set.role && toAdmin)) set.must_change_pw = 'Y'
   if (!log.length) throw new ApiError(400, '바뀐 내용이 없습니다.')
 
   const cols = Object.keys(set) // 위에서 정한 컬럼 이름만 들어간다
@@ -435,17 +431,25 @@ admin.put('/users/:id/status', async (c) => {
   return c.json({ ok: true })
 })
 
-admin.post('/users/:id/temp-password', async (c) => {
-  const { id, role, email } = await targetUser(c), db = c.env.DB, pw = tempPassword()
+/**
+ * 비밀번호를 아이디와 같은 값으로 리셋. 첫 로그인 때 본인이 바꿔야 다른 기능을 쓸 수 있다.
+ * 직원은 고객만, 최종관리자는 본인을 뺀 모두
+ */
+admin.post('/users/:id/reset-password', async (c) => {
+  const id = idParam(c), db = c.env.DB, me = c.get('user')
+  const t = await one<{ role: string; email: string }>(db, 'SELECT role, email FROM users WHERE user_id = ?', id)
+  if (!t || (me.role !== 'ADMIN' && t.role !== 'CUSTOMER')) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
+  if (id === me.user_id) throw new ApiError(400, '본인 비밀번호는 내 정보에서 바꿔 주세요.')
   await runChecked(c, [
-    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y', updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role = ?`).bind(await hashPassword(pw), now(), id, role),
+    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y', updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role = ?`)
+      .bind(await hashPassword(t.email.slice(0, 100)), now(), id, t.role), // 로그인도 비밀번호를 100자까지만 읽는다
     abortIfNone(db),
-    audit(db, uid(c), '임시비밀번호발급', 'users', id),
+    audit(db, me.user_id, '비밀번호리셋', 'users', id),
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id),
-    clearTries(db, email, id), // 비밀번호를 여러 번 틀려 잠긴 사람도 바로 로그인
+    clearTries(db, t.email, id), // 비밀번호를 여러 번 틀려 잠긴 사람도 바로 로그인
   ])
-  return c.json({ temp_password: pw })
+  return c.json({ ok: true })
 })
 
 // ── 공지·팝업 ────────────────────────────────────────

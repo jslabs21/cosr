@@ -66,7 +66,7 @@ describe('로그인과 권한', () => {
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(403)
     expect((await t.call(tk, 'PUT', '/api/me/password', { password: r.body.temp_password, new_password: 'newpass12' })).status).toBe(200)
     expect((await t.call(tk, 'GET', '/api/admin/orders')).status).toBe(200)
-    expect((await t.call(tk, 'POST', '/api/admin/users/1/temp-password')).status).toBe(404)
+    expect((await t.call(tk, 'POST', '/api/admin/users/1/reset-password')).status).toBe(404)
     expect((await t.call(admin, 'PUT', '/api/admin/users/2/status', { status: 'ACTIVE' })).status).toBe(200)
     expect((await t.call(tk, 'PUT', '/api/admin/users/2/status', { status: 'BLOCKED' })).status).toBe(404)
   })
@@ -92,7 +92,7 @@ describe('로그인과 권한', () => {
     await cron()
     expect(await t.val('SELECT count(*) FROM login_attempts')).toBe(0)
   })
-  test('S9 맞으면 횟수 초기화, 임시 비밀번호를 받으면 바로 로그인, 비밀번호 변경도 제한', async () => {
+  test('S9 맞으면 횟수 초기화, 리셋하면 바로 로그인, 비밀번호 변경도 제한', async () => {
     const mail = 'lock@t.co', enter = (password: string) => t.call(null, 'POST', '/api/login', { email: mail, password })
     const tk = (await t.call(null, 'POST', '/api/signup', { email: mail, password: 'abcd1234', name: '잠금', phone: '01012341234' })).body.token
     for (let n = 0; n < 2; n++) {
@@ -104,10 +104,14 @@ describe('로그인과 권한', () => {
     for (let i = 0; i < 10; i++) await enter('x')
     expect((await enter('abcd1234')).status).toBe(429)
     const id = await t.val(`SELECT user_id FROM users WHERE email = '${mail}'`)
-    const temp = (await t.call(staff, 'POST', `/api/admin/users/${id}/temp-password`)).body.temp_password
-    const r = await enter(temp)
+    expect((await t.call(staff, 'POST', `/api/admin/users/${id}/reset-password`)).body).toEqual({ ok: true })
+    const r = await enter(mail) // 리셋 비밀번호는 아이디와 같다
     expect(r.status).toBe(200)
-    expect((await t.call(r.body.token, 'PUT', '/api/me/password', { password: temp, new_password: 'newpass12' })).status).toBe(200)
+    expect((await t.call(r.body.token, 'GET', '/api/my/orders')).status).toBe(403) // 바꾸기 전에는 다른 기능을 못 씀
+    for (const new_password of [mail, 'abc']) expect((await t.call(r.body.token, 'PUT', '/api/me/password', { password: mail, new_password })).status).toBe(400)
+    expect((await t.call(r.body.token, 'PUT', '/api/me/password', { password: mail, new_password: '1234' })).status).toBe(200)
+    expect((await t.call(r.body.token, 'GET', '/api/my/orders')).status).toBe(200)
+    expect((await enter('1234')).status).toBe(200)
   })
   test('S9 한 위치가 잠겨도 다른 위치는 로그인, 아이디 전체는 50번까지', async () => {
     const { app } = await import('../server/index.ts')
@@ -154,7 +158,7 @@ describe('로그인과 권한', () => {
     expect((await put(staff, 900, { name: '바꾼이름', phone: '010-9999-8888', created_at: '2026-12-01', email: 'hack@t.co', updated_at: 'x', user_id: 1 })).status).toBe(200)
     expect(await row()).toMatchObject({ email: 'nopw1', name: '바꾼이름', phone: '01099998888', role: 'CUSTOMER', updated_at: START })
     expect((await row()).created_at).toMatch(/^2026-12-01 \d\d:/)
-    for (const bad of [{}, { name: '바꾼이름' }, { name: '' }, { phone: 'x' }, { status: 'X' }, { created_at: '2027-02-30' }, { created_at: '2027-01-06' }, { password: '' }, { password: 'short' }]) expect([bad, (await put(admin, 900, bad)).status]).toEqual([bad, 400])
+    for (const bad of [{}, { name: '바꾼이름' }, { name: '' }, { phone: 'x' }, { status: 'X' }, { created_at: '2027-02-30' }, { created_at: '2027-01-06' }, { password: '' }, { password: 'abc' }]) expect([bad, (await put(admin, 900, bad)).status]).toEqual([bad, 400])
     expect((await put(admin, 900, { role: 'BOSS' })).status).toBe(400)
 
     // 남이 넣은 비밀번호는 다음 로그인 때 반드시 변경
@@ -180,16 +184,19 @@ describe('로그인과 권한', () => {
 
     expect((await put(admin, 900, { role: 'ADMIN' })).status).toBe(200)
     expect((await t.call(s2, 'GET', '/api/me')).body.user).toBeNull()
-    // 최종관리자로 올리면 강한 비밀번호로 바꿔야 쓸 수 있다
-    const s3 = (await enter('adminset1')).body.token
+    // 최종관리자도 4자 이상이면 되고 아이디·휴대폰 번호·쉬운 단어도 쓸 수 있다
+    for (const password of ['1234', 'nopw1', '01099998888', 'admin1234']) expect([password, (await put(admin, 900, { password })).status]).toEqual([password, 200])
+    // 리셋: 최종관리자는 본인을 뺀 모두, 직원은 고객만
+    const resetPw = (tk: string, id: number) => t.call(tk, 'POST', `/api/admin/users/${id}/reset-password`)
+    expect((await resetPw(admin, 1)).status).toBe(400)
+    for (const id of [1, 2, 900, 99999]) expect((await resetPw(staff, id)).status).toBe(404)
+    expect((await resetPw(a, 900)).status).toBe(403)
+    expect((await resetPw(admin, 900)).status).toBe(200)
+    expect((await enter('admin1234')).status).toBe(401)
+    const s3 = (await enter('nopw1')).body.token
     expect((await t.call(s3, 'GET', '/api/admin/staff')).status).toBe(403)
-    const mine = (new_password: string) => t.call(s3, 'PUT', '/api/me/password', { password: 'adminset1', new_password })
-    for (const bad of ['short1!', 'xx-NOPW1-9274', 'k01099998888z', 'admin1234!!zz', 'aaaaaaaaaaaaa']) {
-      expect([bad, (await mine(bad)).status]).toEqual([bad, 400])
-      expect([bad, (await put(admin, 900, { password: bad })).status]).toEqual([bad, 400])
-    }
-    expect((await mine('blue-river-7429')).status).toBe(200)
-    for (const p of ['status', 'temp-password']) expect((await t.call(admin, p === 'status' ? 'PUT' : 'POST', `/api/admin/users/900/${p}`, { status: 'BLOCKED' })).status).toBe(404)
+    expect((await t.call(s3, 'PUT', '/api/me/password', { password: 'nopw1', new_password: '1234' })).status).toBe(200)
+    expect((await t.call(admin, 'PUT', '/api/admin/users/900/status', { status: 'BLOCKED' })).status).toBe(404)
     // 최종관리자 두 명이 동시에 서로를 내려도 한 명은 남는다
     const both = await Promise.all([put(admin, 900, { role: 'STAFF' }), put(s3, 1, { role: 'STAFF' })])
     expect(both.filter((x) => x.status === 200)).toHaveLength(1)
@@ -212,7 +219,7 @@ describe('로그인과 권한', () => {
     const state = async () => JSON.stringify([await t.db.prepare('SELECT * FROM users WHERE user_id = 901').first(), await t.val('SELECT count(*) FROM user_sessions WHERE user_id = 901'), await t.val('SELECT count(*) FROM device_tokens WHERE user_id = 901'), await t.val('SELECT count(*) FROM audit_logs')])
     const promote = `UPDATE users SET role = 'STAFF' WHERE user_id = 901`
     await t.db.prepare(promote).run(); const promoted = await state(); await reset()
-    for (const [m, p, body] of [['PUT', '/status', { status: 'BLOCKED' }], ['POST', '/temp-password', undefined], ['PUT', '', { password: 'abcd1234' }]] as const) {
+    for (const [m, p, body] of [['PUT', '/status', { status: 'BLOCKED' }], ['POST', '/reset-password', undefined], ['PUT', '', { password: 'abcd1234' }]] as const) {
       expect([p, await race(promote, () => t.call(staff, m, `/api/admin/users/901${p}`, body))]).toEqual([p, 409])
       expect(await state()).toBe(promoted)
       await reset()
@@ -227,7 +234,7 @@ describe('로그인과 권한', () => {
     expect((await t.call(tk, 'PUT', '/api/me/password', { password: 'password1', new_password: 'weakpass' })).status).toBe(200) // 경합이 없으면 정상
     await t.db.prepare(`DELETE FROM login_attempts WHERE key_hash = 'keep'`).run()
   })
-  test('비밀번호 변경·임시 비밀번호·이용정지 때 푸시 토큰 삭제', async () => {
+  test('비밀번호 변경·리셋·이용정지 때 푸시 토큰 삭제', async () => {
     const tk = (await t.call(null, 'POST', '/api/signup', { email: 'push@t.co', password: 'abcd1234', name: '푸시', phone: '01012341234' })).body.token
     const id = await t.val(`SELECT user_id FROM users WHERE email = 'push@t.co'`)
     const n = () => t.val('SELECT count(*) FROM device_tokens')
@@ -237,7 +244,7 @@ describe('로그인과 권한', () => {
     expect((await t.call(tk, 'PUT', '/api/me/password', { password: 'abcd1234', new_password: 'abcd12345' })).status).toBe(200)
     expect(await n()).toBe(1)
     await reset(); await reg()
-    expect((await t.call(staff, 'POST', `/api/admin/users/${id}/temp-password`)).status).toBe(200)
+    expect((await t.call(staff, 'POST', `/api/admin/users/${id}/reset-password`)).status).toBe(200)
     expect(await n()).toBe(1)
     await reset(); await reg()
     await t.call(staff, 'PUT', `/api/admin/users/${id}/status`, { status: 'ACTIVE' })

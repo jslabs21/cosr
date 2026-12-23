@@ -4,7 +4,7 @@ import { closeSession, countLogin, countPwChange, currentUser, ipKey, limitTry, 
 import { DUMMY_HASH, hashPassword, verifyPassword } from '../lib/crypto.ts'
 import { abortIfNone, isUnique, one, runChecked } from '../lib/db.ts'
 import { now } from '../lib/time.ts'
-import { email, password, phone, readBody, strongPassword, text } from '../lib/validate.ts'
+import { email, password, phone, readBody, text } from '../lib/validate.ts'
 
 export const auth = new Hono<AppEnv>()
 
@@ -57,7 +57,6 @@ auth.put('/me/password', async (c) => {
   if (!u) throw new ApiError(401, '로그인이 필요합니다.')
   const b = await readBody(c)
   const next = password(b, 'new_password')
-  if (u.role === 'ADMIN') strongPassword(next, u.email, u.phone)
   if (typeof b.password !== 'string') throw new ApiError(400, '현재 비밀번호를 입력해 주세요.')
   const cur = b.password.slice(0, 100)
   const clear = await countPwChange(c, u.user_id)

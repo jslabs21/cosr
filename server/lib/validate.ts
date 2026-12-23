@@ -47,18 +47,12 @@ export function idParam(c: Ctx, name = 'id'): number {
   return n
 }
 
+/** 비밀번호 규칙. 규칙을 추가할 때 여기, web/src/lib/password.ts, scripts/create-admin.mjs를 함께 고친다 */
+const PW_MIN = 4
 export function password(b: Body, key: string): string {
   const v = b[key]
-  if (typeof v !== 'string' || v.length < 8 || v.length > 100) throw new ApiError(400, '비밀번호는 8자 이상 100자 이하로 입력해 주세요.')
+  if (typeof v !== 'string' || v.length < PW_MIN || v.length > 100) throw new ApiError(400, `비밀번호는 ${PW_MIN}자 이상 100자 이하로 입력해 주세요.`)
   return v
-}
-
-/** 최종관리자 비밀번호. 아이디가 추측하기 쉬워 더 엄격하게 확인한다 (scripts/create-admin.mjs에도 같은 규칙) */
-export function strongPassword(pw: string, id: string, tel: string) {
-  const v = pw.toLowerCase(), name = id.split('@')[0], head = name.length < 4 ? id : name // 'a@b.co'의 a처럼 짧으면 전체로 비교
-  if (pw.length < 12) throw new ApiError(400, '최종관리자 비밀번호는 12자 이상이어야 합니다.')
-  if (v.includes(head) || v.includes(tel)) throw new ApiError(400, '최종관리자 비밀번호에 아이디나 휴대폰 번호를 넣을 수 없습니다.')
-  if (new Set(v).size < 6 || /admin|passw|qwer|asdf|12345|abcd|1q2w|test1|관리자/.test(v)) throw new ApiError(400, '추측하기 쉬운 비밀번호입니다. 다른 비밀번호를 입력해 주세요.')
 }
 
 export function email(b: Body): string {

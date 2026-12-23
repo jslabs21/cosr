@@ -24,7 +24,7 @@ async function submit() {
       <label class="f">비밀번호<input v-model="f.password" type="password" autocomplete="current-password" required /></label>
       <button class="btn main wide" :disabled="busy">로그인</button>
       <p class="sub">처음이신가요? <RouterLink :to="{ path: '/signup', query: route.query }">회원가입</RouterLink></p>
-      <p class="sub small">비밀번호를 잊으셨다면 직원에게 임시 비밀번호를 요청해 주세요.</p>
+      <p class="sub small">비밀번호를 잊으셨다면 직원에게 비밀번호 리셋을 요청해 주세요.</p>
     </form>
   </div>
 </template>
