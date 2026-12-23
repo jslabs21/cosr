@@ -41,6 +41,7 @@ export const router = createRouter({
     r('/admin/settings', '요금·운영 설정', () => import('./views/admin/Settings.vue'), 'admin'),
     r('/admin/bank-devices', '공기계 관리', () => import('./views/admin/BankDevices.vue'), 'admin'),
     r('/admin/audit', '작업 이력', () => import('./views/admin/Audit.vue'), 'admin'),
+    r('/admin/guide', '업무 가이드', () => import('./views/admin/Guide.vue'), 'admin'),
     { path: '/:all(.*)*', redirect: '/' },
   ],
 })

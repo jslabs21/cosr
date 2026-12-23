@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Modal from './components/Modal.vue'
 import { useAuth } from './lib/auth'
+import { ADMIN_MENU } from './lib/menu'
 import { attempt, ui } from './lib/ui'
 
 const auth = useAuth(), route = useRoute(), router = useRouter()
@@ -14,11 +15,7 @@ const customerMenu = computed(() => [
   { to: '/rooms', name: '회의실' }, { to: '/seats', name: '월 이용권' },
   ...(auth.user ? [{ to: '/my/bookings', name: '내 예약' }, { to: '/my/passes', name: '내 이용권' }, { to: '/notices', name: '공지' }] : []),
 ])
-const adminMenu = computed(() => [
-  { group: '예약', items: [['/admin', '대시보드'], ['/admin/deposits', '입금 확인'], ['/admin/bank-deposits', '입금내역(공기계)'], ['/admin/refunds', '환불 처리'], ['/admin/orders', '예약 목록'], ['/admin/calendar', '예약 달력'], ['/admin/passes', '월 이용권']] },
-  { group: '운영', items: [['/admin/spaces', '공간 관리'], ['/admin/closures', '휴무·점검'], ['/admin/users', '고객 관리'], ['/admin/notices', '공지 관리'], ['/admin/popups', '팝업 관리']] },
-  ...(auth.isAdmin ? [{ group: '최종관리자', items: [['/admin/promotions', '할인 관리'], ['/admin/settings', '요금·운영 설정'], ['/admin/bank-devices', '공기계 관리'], ['/admin/staff', '직원 계정'], ['/admin/audit', '작업 이력']] }] : []),
-])
+const adminMenu = computed(() => ADMIN_MENU.filter((g) => !g.admin || auth.isAdmin))
 // 알림 문구를 popover로 띄워야 열려 있는 창(dialog) 위에 보인다
 const toastEl = ref<HTMLElement>()
 watch(() => ui.toast, (t) => { toastEl.value?.hidePopover(); if (t) toastEl.value?.showPopover() }, { flush: 'post' })
@@ -86,6 +83,10 @@ aside a.router-link-exact-active { background: var(--soft); color: var(--main-d)
 .shade { display: none; }
 .toast { inset: auto; margin: 0; border: 0; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); max-width: min(480px, calc(100vw - 32px)); padding: 12px 18px; border-radius: var(--r); background: var(--ink); color: #fff; transform: translateX(-50%); pointer-events: none; }
 .toast.bad { background: var(--red); }
+@media print {
+  .top, aside, .shade, .toast { display: none; }
+  .admin main { margin-left: 0; }
+}
 @media (max-width: 760px) {
   .top { flex-wrap: wrap; gap: 0 14px; padding-inline: 16px; }
   .cm { order: 3; width: calc(100% + 32px); margin: 0 -16px; padding: 0 16px; gap: 18px; overflow-x: auto; border-top: 1px solid #3a423d; }
