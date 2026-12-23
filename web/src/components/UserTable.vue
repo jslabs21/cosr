@@ -57,10 +57,10 @@ async function reset(u: any) {
         <label class="f">역할<select v-model="f.role" :disabled="!auth.isAdmin || isSelf()"><option value="CUSTOMER">고객</option><option value="STAFF">직원</option><option value="ADMIN">최종관리자</option></select></label>
         <label class="f">상태<select v-model="f.status" :disabled="isSelf()"><option value="ACTIVE">이용 중</option><option value="BLOCKED">정지</option><option value="LEFT">탈퇴</option></select></label>
         <label class="f">가입일<input v-model="f.created_at" type="date" :max="todayKst()" required /></label>
-        <label v-if="!isSelf()" class="f">새 비밀번호<input v-model="f.password" type="password" :minlength="PW_MIN" maxlength="100" autocomplete="new-password" :placeholder="`바꿀 때만 입력 (${PW_MIN}자 이상)`" /></label>
+        <label class="f">새 비밀번호<input v-model="f.password" type="password" :minlength="PW_MIN" maxlength="100" autocomplete="new-password" :placeholder="`바꿀 때만 입력 (${PW_MIN}자 이상)`" /></label>
       </div>
-      <p v-if="isSelf()" class="sub small">본인의 역할과 상태는 바꿀 수 없습니다. 비밀번호는 내 정보에서 바꿔 주세요.</p>
-      <p v-if="f.password" class="sub small">저장하면 모든 기기에서 로그아웃되고, 다음 로그인 때 본인이 비밀번호를 새로 정해야 합니다.</p>
+      <p v-if="isSelf()" class="sub small">본인의 역할과 상태는 바꿀 수 없습니다.</p>
+      <p v-if="f.password" class="sub small">{{ isSelf() ? '저장하면 다른 기기에서는 로그아웃됩니다.' : '저장하면 모든 기기에서 로그아웃되고, 다음 로그인 때 본인이 비밀번호를 새로 정해야 합니다.' }}</p>
       <button class="btn main wide">저장</button>
     </form>
   </Modal>

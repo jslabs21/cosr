@@ -172,15 +172,22 @@ describe('로그인과 권한', () => {
     expect(JSON.stringify((await t.call(admin, 'GET', '/api/admin/users?q=nopw1')).body)).not.toMatch(/password_hash|scrypt|adminset1/)
     expect(await t.val(`SELECT group_concat(detail, '|') FROM audit_logs WHERE action = '회원수정'`)).toBe('이름, 휴대폰, 가입일|비밀번호|비밀번호')
 
-    // 권한: 직원은 고객만, 역할은 최종관리자만, 본인의 역할·상태·비밀번호는 불가
+    // 권한: 직원은 고객만, 역할은 최종관리자만, 본인의 역할·상태는 불가
     expect((await put(a, 900, { name: 'x' })).status).toBe(403)
     for (const id of [1, 2, 99999]) expect((await put(staff, id, { name: 'x' })).status).toBe(404)
     expect((await put(staff, 900, { role: 'ADMIN' })).status).toBe(403)
     expect((await put(staff, 900, { status: 'LEFT' })).status).toBe(200)
     expect((await put(staff, 900, { status: 'ACTIVE' })).status).toBe(403) // 탈퇴를 되돌리는 것은 최종관리자만
     expect((await put(admin, 900, { status: 'ACTIVE' })).status).toBe(200)
-    for (const body of [{ role: 'STAFF' }, { status: 'BLOCKED' }, { password: 'abcd1234' }]) expect((await put(admin, 1, body)).status).toBe(400)
+    for (const body of [{ role: 'STAFF' }, { status: 'BLOCKED' }, { password: 'abc' }]) expect((await put(admin, 1, body)).status).toBe(400)
     expect((await put(admin, 1, { name: '관리자2', role: 'ADMIN', status: 'ACTIVE' })).status).toBe(200)
+    // 본인 비밀번호도 새 값만 넣어 바꾼다. 지금 로그인은 유지, 다른 기기는 로그아웃, 다시 바꿀 필요 없음
+    const other = await t.login('admin@t.co')
+    expect((await put(admin, 1, { password: '1234' })).status).toBe(200)
+    expect((await t.call(other, 'GET', '/api/me')).body.user).toBeNull()
+    expect((await t.call(admin, 'GET', '/api/me')).body.user.must_change_pw).toBe('N')
+    expect((await t.call(null, 'POST', '/api/login', { email: 'admin@t.co', password: '1234' })).status).toBe(200)
+    expect((await put(admin, 1, { password: 'password1' })).status).toBe(200)
 
     expect((await put(admin, 900, { role: 'ADMIN' })).status).toBe(200)
     expect((await t.call(s2, 'GET', '/api/me')).body.user).toBeNull()

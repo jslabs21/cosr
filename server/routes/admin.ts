@@ -374,7 +374,7 @@ async function targetUser(c: Ctx) {
 /**
  * 회원 정보 수정. 보낸 항목만 바꾸고, 아이디와 수정일자는 바꿀 수 없다.
  * 직원은 고객만, 최종관리자는 모두. 역할은 최종관리자만 바꾼다.
- * 본인의 역할·상태·비밀번호는 여기서 못 바꾸므로 최종관리자가 한 명도 남지 않는 일은 없다.
+ * 본인의 역할·상태는 못 바꾸므로 최종관리자가 한 명도 남지 않는 일은 없다.
  */
 admin.put('/users/:id', async (c) => {
   const id = idParam(c), db = c.env.DB, me = c.get('user'), isOwner = me.role === 'ADMIN', self = id === me.user_id
@@ -395,10 +395,10 @@ admin.put('/users/:id', async (c) => {
   if (b.role !== undefined) { const v = pick(b, 'role', '역할', ['CUSTOMER', 'STAFF', 'ADMIN']); change('role', '역할', v, `역할 ${old.role} → ${v}`) }
   if (set.role && !isOwner) throw new ApiError(403, '역할은 최종관리자만 바꿀 수 있습니다.')
   const newPw = b.password !== undefined
-  if (self && (newPw || set.role || set.status)) throw new ApiError(400, '본인의 역할과 상태는 바꿀 수 없습니다. 비밀번호는 내 정보에서 바꿔 주세요.')
+  if (self && (set.role || set.status)) throw new ApiError(400, '본인의 역할과 상태는 바꿀 수 없습니다.')
   if (newPw) {
     set.password_hash = await hashPassword(password(b, 'password'))
-    set.must_change_pw = 'Y' // 남이 정한 비밀번호는 첫 로그인 때 본인이 바꾼다
+    if (!self) set.must_change_pw = 'Y' // 남이 정한 비밀번호는 첫 로그인 때 본인이 바꾼다
     log.push('비밀번호')
   }
   if (!log.length) throw new ApiError(400, '바뀐 내용이 없습니다.')
@@ -412,7 +412,8 @@ admin.put('/users/:id', async (c) => {
       .bind(...Object.values(set), now(), id, old.role, old.status, me.user_id, me.role),
     abortIfNone(db),
     audit(db, me.user_id, '회원수정', 'users', id, log.join(', ')),
-    ...(logout ? [db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id), db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id)] : []),
+    // 본인이 바꿨으면 지금 쓰는 로그인만 남긴다
+    ...(logout ? [db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?').bind(id, self ? c.get('tokenHash') : ''), db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id)] : []),
     ...(newPw ? [clearTries(db, old.email, id)] : []),
   ])
   return c.json({ ok: true })
