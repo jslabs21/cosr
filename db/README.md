@@ -6,6 +6,7 @@
 | migrations/0002_login_attempts.sql | 비밀번호 시도 횟수 테이블 | 실행 | 실행 |
 | migrations/0003_users_updated_at.sql | 회원 수정일자 컬럼 | 실행 | 실행 |
 | seed/sample_data.sql | 샘플 데이터(모두 임의 값) | 1회 실행 | **실행 금지** |
+| seed/demo_data.sql | 화면 확인용 데모 데이터(오늘 예약, 취소, 환불 등). sample_data.sql 다음에 실행. 다시 실행하면 데모 데이터만 새로 만듦 | 필요할 때마다 실행 | **실행 금지** |
 
 DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0004_*.sql`) 파일을 새로 만듭니다.
 
