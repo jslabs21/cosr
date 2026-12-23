@@ -31,13 +31,15 @@ npm run dev          # http://localhost:5173
 
 비밀번호는 아이디와 접속 IP별로 15분에 10번, 아이디 전체로 15분에 50번까지 시도할 수 있습니다. 잠기면 최대 15분을 기다리거나, 관리자가 리셋하거나 새 비밀번호를 넣으면 바로 풀립니다. 이미 로그인된 기기는 영향이 없습니다.
 
-급하면 PC에서 아래 명령으로 모든 계정의 시도 횟수를 지웁니다. 계정 정보는 바뀌지 않습니다. 시험 DB는 `cosr-test-db --env test`로 바꿉니다.
+급하면 PC에서 아래 명령으로 모든 계정의 시도 횟수를 지웁니다. 계정 정보는 바뀌지 않습니다. 개발 DB는 `cosr-test-db --env test`로 바꿉니다.
 
 ```
 npx wrangler@4.172.1 d1 execute cosr-prod-db --env production --remote --command "DELETE FROM login_attempts"
 ```
 
 ## 배포 전 준비
+
+개발서버는 `cosr-test`, `--env test`이고 운영서버는 `cosr-prod`, `--env production`입니다.
 
 **Workers 유료 플랜이 필요합니다.** 로그인할 때 비밀번호 계산이 무료 플랜 한도(요청당 CPU 10ms)를 넘어 실패할 수 있습니다. 한도에 맞추려고 계산 강도를 낮추지 마세요.
 

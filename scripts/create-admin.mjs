@@ -15,5 +15,5 @@ if (!idOk || !name || !phone || pw.length < 4) { console.error('입력값을 확
 mkdirSync('.tmp', { recursive: true })
 writeFileSync('.tmp/admin.sql', `INSERT INTO users (email, password_hash, name, phone, role) VALUES ('${email}', '${hashPassword(pw)}', '${name.replaceAll("'", "''")}', '${phone}', 'ADMIN');\n`)
 console.log('\n.tmp/admin.sql을 만들었습니다. 아래 명령을 실행한 뒤 파일을 지워 주세요.')
-console.log('  시험: npx wrangler d1 execute DB --env test --remote --file=.tmp/admin.sql')
+console.log('  개발: npx wrangler d1 execute DB --env test --remote --file=.tmp/admin.sql')
 console.log('  운영: npx wrangler d1 execute DB --env production --remote --file=.tmp/admin.sql')

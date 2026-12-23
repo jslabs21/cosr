@@ -1,6 +1,6 @@
 # DB 스크립트 (Cloudflare D1)
 
-| 파일 | 용도 | 시험 DB | 운영 DB |
+| 파일 | 용도 | 개발 DB | 운영 DB |
 |---|---|---|---|
 | migrations/0001_init.sql | 테이블 22개, 인덱스, 기본 지점 1건, 운영 설정 기본값 | 실행 | 실행 |
 | migrations/0002_login_attempts.sql | 비밀번호 시도 횟수 테이블 | 실행 | 실행 |

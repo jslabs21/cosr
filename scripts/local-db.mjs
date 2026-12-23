@@ -1,4 +1,4 @@
-// PC 안의 시험용 DB를 새로 만들고 샘플 데이터를 넣는다. 원격 DB는 건드리지 않는다.
+// PC 안의 로컬 DB를 새로 만들고 샘플 데이터를 넣는다. 원격 DB는 건드리지 않는다.
 import { execSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { hashPassword } from './hash.mjs'
