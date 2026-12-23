@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { ApiError, type AppEnv } from '../env.ts'
 import { closeSession, countLogin, countPwChange, currentUser, ipKey, limitTry, openSession } from '../lib/auth.ts'
 import { DUMMY_HASH, hashPassword, verifyPassword } from '../lib/crypto.ts'
-import { isUnique, one } from '../lib/db.ts'
+import { abortIfNone, isUnique, one, runChecked } from '../lib/db.ts'
 import { now } from '../lib/time.ts'
 import { email, password, phone, readBody, strongPassword, text } from '../lib/validate.ts'
 
@@ -65,8 +65,11 @@ auth.put('/me/password', async (c) => {
   if (!(await verifyPassword(cur, row!.password_hash))) throw new ApiError(400, '현재 비밀번호가 맞지 않습니다.')
   await clear.run()
   if (cur === next) throw new ApiError(400, '현재와 다른 비밀번호를 입력해 주세요.')
-  await c.env.DB.batch([
-    c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'N', updated_at = ? WHERE user_id = ?`).bind(await hashPassword(next), now(), u.user_id),
+  // 확인하는 사이 관리자가 비밀번호나 역할을 바꿨으면 덮어쓰지 않는다
+  await runChecked(c, [
+    c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'N', updated_at = ?
+      WHERE user_id = ? AND password_hash = ? AND role = ? AND must_change_pw = ?`).bind(await hashPassword(next), now(), u.user_id, row!.password_hash, u.role, u.must_change_pw),
+    abortIfNone(c.env.DB),
     c.env.DB.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?').bind(u.user_id, c.get('tokenHash')),
     c.env.DB.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(u.user_id),
   ])

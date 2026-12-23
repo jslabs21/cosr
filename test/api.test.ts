@@ -123,7 +123,11 @@ describe('로그인과 권한', () => {
     let n = 21
     for (const ip of ['3.3.3.3', '4.4.4.4', '5.5.5.5']) n += await hit(12, ip, 'b@t.co')
     expect(n).toBe(50)
-    expect(await from('6.6.6.6', 'b@t.co', 'password1')).toBe(429)
+    // 전체 한도로 막힌 시도는 위치별 횟수에 남지 않는다
+    const before = await t.val('SELECT count(*) || sum(try_count) FROM login_attempts')
+    for (const ip of ['6.6.6.6', '5.5.5.5', '2.2.2.2']) expect(await from(ip, 'b@t.co', 'password1')).toBe(429)
+    expect(await hit(15, '6.6.6.6', 'b@t.co')).toBe(0)
+    expect(await t.val('SELECT count(*) || sum(try_count) FROM login_attempts')).toBe(before)
     expect(await from('6.6.6.6', 'a@t.co', 'password1')).toBe(200)
     // 새 비밀번호를 넣으면 그 아이디의 기록만 모두 풀림
     expect((await t.call(staff, 'PUT', '/api/admin/users/4', { password: 'password1' })).status).toBe(200)
@@ -168,6 +172,9 @@ describe('로그인과 권한', () => {
     expect((await put(a, 900, { name: 'x' })).status).toBe(403)
     for (const id of [1, 2, 99999]) expect((await put(staff, id, { name: 'x' })).status).toBe(404)
     expect((await put(staff, 900, { role: 'ADMIN' })).status).toBe(403)
+    expect((await put(staff, 900, { status: 'LEFT' })).status).toBe(200)
+    expect((await put(staff, 900, { status: 'ACTIVE' })).status).toBe(403) // 탈퇴를 되돌리는 것은 최종관리자만
+    expect((await put(admin, 900, { status: 'ACTIVE' })).status).toBe(200)
     for (const body of [{ role: 'STAFF' }, { status: 'BLOCKED' }, { password: 'abcd1234' }]) expect((await put(admin, 1, body)).status).toBe(400)
     expect((await put(admin, 1, { name: '관리자2', role: 'ADMIN', status: 'ACTIVE' })).status).toBe(200)
 
@@ -190,6 +197,35 @@ describe('로그인과 권한', () => {
     await t.db.batch([t.db.prepare(`UPDATE users SET role = 'ADMIN', name = '관리자' WHERE user_id = 1`), t.db.prepare(`UPDATE users SET role = 'CUSTOMER', status = 'BLOCKED' WHERE user_id = 900`)])
     admin = await t.login('admin@t.co')
     await t.db.prepare(`UPDATE user_sessions SET expires_at = '2099-01-01 00:00:00'`).run()
+  })
+  test('처리하는 사이 역할이나 비밀번호가 바뀌면 409이고 아무것도 지우거나 덮어쓰지 않음', async () => {
+    await t.db.prepare(`INSERT OR REPLACE INTO users (user_id, email, password_hash, name, phone, role) SELECT 901, 'race1', password_hash, '경합', '01077776666', 'CUSTOMER' FROM users WHERE user_id = 3`).run()
+    const real = t.env.DB, tk = await t.login('race1')
+    await t.db.prepare(`INSERT INTO login_attempts VALUES ('keep', 3, '2099-01-01 00:00:00')`).run()
+    await t.db.prepare(`INSERT INTO device_tokens (token, user_id) VALUES ('race-token', 901)`).run()
+    /** 서버가 저장하기 직전에 다른 요청이 먼저 저장한 상황 */
+    const race = async (sql: string, go: () => Promise<{ status: number }>) => {
+      t.env.DB = new Proxy(real, { get: (o: any, k) => k === 'batch' ? async (s: any) => { await o.prepare(sql).run(); return o.batch(s) } : o[k].bind(o) })
+      try { return (await go()).status } finally { t.env.DB = real }
+    }
+    const reset = () => t.db.prepare(`UPDATE users SET role = 'CUSTOMER', must_change_pw = 'N', password_hash = (SELECT password_hash FROM users WHERE user_id = 3) WHERE user_id = 901`).run()
+    const state = async () => JSON.stringify([await t.db.prepare('SELECT * FROM users WHERE user_id = 901').first(), await t.val('SELECT count(*) FROM user_sessions WHERE user_id = 901'), await t.val('SELECT count(*) FROM device_tokens WHERE user_id = 901'), await t.val('SELECT count(*) FROM audit_logs')])
+    const promote = `UPDATE users SET role = 'STAFF' WHERE user_id = 901`
+    await t.db.prepare(promote).run(); const promoted = await state(); await reset()
+    for (const [m, p, body] of [['PUT', '/status', { status: 'BLOCKED' }], ['POST', '/temp-password', undefined], ['PUT', '', { password: 'abcd1234' }]] as const) {
+      expect([p, await race(promote, () => t.call(staff, m, `/api/admin/users/901${p}`, body))]).toEqual([p, 409])
+      expect(await state()).toBe(promoted)
+      await reset()
+    }
+    // 본인이 바꾸는 사이: 최종관리자로 승격 / 관리자가 비밀번호 교체 / 변경 요구
+    for (const sql of [`UPDATE users SET role = 'ADMIN' WHERE user_id = 901`, `UPDATE users SET password_hash = 'NO_LOGIN' WHERE user_id = 901`, `UPDATE users SET must_change_pw = 'Y' WHERE user_id = 901`]) {
+      await t.db.prepare(sql).run(); const want = await state(); await reset()
+      expect([sql, await race(sql, () => t.call(tk, 'PUT', '/api/me/password', { password: 'password1', new_password: 'weakpass' }))]).toEqual([sql, 409])
+      expect(await state()).toBe(want)
+      await reset()
+    }
+    expect((await t.call(tk, 'PUT', '/api/me/password', { password: 'password1', new_password: 'weakpass' })).status).toBe(200) // 경합이 없으면 정상
+    await t.db.prepare(`DELETE FROM login_attempts WHERE key_hash = 'keep'`).run()
   })
   test('비밀번호 변경·임시 비밀번호·이용정지 때 푸시 토큰 삭제', async () => {
     const tk = (await t.call(null, 'POST', '/api/signup', { email: 'push@t.co', password: 'abcd1234', name: '푸시', phone: '01012341234' })).body.token

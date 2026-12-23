@@ -94,7 +94,16 @@ export async function countLogin(c: Ctx, id: string): Promise<D1PreparedStatemen
   const db = c.env.DB, head = sha256(`login:${id}`)
   const here = `${head}:${sha256(`${id}|${ipKey(c.req.header('cf-connecting-ip'))}`)}`
   await countTry(db, here, PW_TRIES)
-  await countTry(db, `${head}:all`, PW_TRIES_ALL)
+  try {
+    await countTry(db, `${head}:all`, PW_TRIES_ALL)
+  } catch (e) {
+    // 전체 한도로 막힌 시도는 비밀번호를 확인하지 않았으므로 1)에서 더한 1을 되돌린다
+    await db.batch([
+      db.prepare('DELETE FROM login_attempts WHERE key_hash = ? AND try_count <= 1').bind(here),
+      db.prepare('UPDATE login_attempts SET try_count = try_count - 1 WHERE key_hash = ? AND try_count > 1').bind(here),
+    ])
+    throw e
+  }
   return db.prepare('DELETE FROM login_attempts WHERE key_hash = ?').bind(here)
 }
 

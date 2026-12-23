@@ -41,9 +41,17 @@ export const waiter = (c: Ctx) => (p: Promise<unknown>) => {
   try { c.executionCtx.waitUntil(p) } catch { void p } // 테스트에는 executionCtx가 없음
 }
 
+/**
+ * 바로 앞 문장이 0건이면 일부러 오류를 내서 batch 전체를 취소한다 (Oracle의 RAISE_APPLICATION_ERROR 후 ROLLBACK 역할).
+ * 뒤에 DELETE가 여러 개 있으면 changes()가 매번 바뀌어 조건으로 쓸 수 없을 때 사용. runChecked가 409로 바꾼다
+ */
+export const abortIfNone = (db: D1Database): Stmt => db.prepare(`SELECT json(CASE WHEN changes() = 0 THEN 'abort' ELSE '1' END)`)
+
 /** 첫 문장이 0건이면 다른 사람이 먼저 처리한 것 */
 export async function runChecked(c: Ctx, stmts: Stmt[], message = '이미 처리되었거나 상태가 바뀌었습니다. 새로고침 후 확인해 주세요.') {
-  const res = await run(c.env, waiter(c), stmts)
+  const res = await run(c.env, waiter(c), stmts).catch((e) => {
+    throw e instanceof Error && /malformed JSON/i.test(e.message) ? new ApiError(409, message) : e
+  })
   if (!res[0].meta.changes) throw new ApiError(409, message)
   return res
 }

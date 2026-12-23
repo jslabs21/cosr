@@ -44,7 +44,7 @@ async function reset(u: any) {
     <template #status="{ row }"><span class="badge" :class="row.status === 'ACTIVE' ? 'green' : 'red'">{{ ({ ACTIVE: '이용 중', BLOCKED: '정지', LEFT: '탈퇴' } as any)[row.status] }}</span></template>
     <template #created_at="{ row }"><span class="num">{{ row.created_at.slice(0, 10) }}</span></template>
     <template #updated_at="{ row }"><span class="num">{{ ymdhm(row.updated_at) }}</span></template>
-    <template #x="{ row }"><span class="row nw"><button class="btn sm" @click="edit(row)">수정</button><template v-if="row.role !== 'ADMIN' && row.status !== 'LEFT'"><button class="btn sm" @click="reset(row)">임시 비밀번호</button><button class="btn sm" :class="{ danger: row.status === 'ACTIVE' }" @click="block(row)">{{ row.status === 'ACTIVE' ? '정지' : '정지 해제' }}</button></template></span></template>
+    <template #x="{ row }"><span class="row nw"><button v-if="auth.isAdmin || row.status !== 'LEFT'" class="btn sm" @click="edit(row)">수정</button><template v-if="row.role !== 'ADMIN' && row.status !== 'LEFT'"><button class="btn sm" @click="reset(row)">임시 비밀번호</button><button class="btn sm" :class="{ danger: row.status === 'ACTIVE' }" @click="block(row)">{{ row.status === 'ACTIVE' ? '정지' : '정지 해제' }}</button></template></span></template>
   </DataGrid>
   <Modal v-if="f" title="회원 정보 수정" @close="f = null">
     <form class="stack" autocomplete="off" @submit.prevent="save">

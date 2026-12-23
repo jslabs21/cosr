@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { ApiError, type AppEnv, type Ctx } from '../env.ts'
 import { clearTries, requireRole } from '../lib/auth.ts'
 import { decryptAccount, encryptAccount, hashPassword, tempPassword } from '../lib/crypto.ts'
-import { all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
+import { abortIfNone, all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { attachSuggested } from '../lib/deposits.ts'
 import { like, paged } from '../lib/list.ts'
 import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, ORDER_SQL, refundable, refundStmts, type OrderRow } from '../lib/orders.ts'
@@ -363,12 +363,12 @@ admin.post('/staff', owner, async (c) => {
 })
 
 /** 직원은 고객만, 최종관리자는 고객과 직원을 관리. 최종관리자 계정은 대상이 아님 */
-async function targetUser(c: Ctx): Promise<number> {
+async function targetUser(c: Ctx) {
   const id = idParam(c)
-  const t = await one<{ role: string }>(c.env.DB, 'SELECT role FROM users WHERE user_id = ?', id)
+  const t = await one<{ role: string; email: string }>(c.env.DB, 'SELECT role, email FROM users WHERE user_id = ?', id)
   const roles = c.get('user').role === 'ADMIN' ? ['CUSTOMER', 'STAFF'] : ['CUSTOMER']
   if (!t || !roles.includes(t.role)) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
-  return id
+  return { id, ...t }
 }
 
 /**
@@ -380,6 +380,7 @@ admin.put('/users/:id', async (c) => {
   const id = idParam(c), db = c.env.DB, me = c.get('user'), isOwner = me.role === 'ADMIN', self = id === me.user_id
   const old = await one<Record<string, string>>(db, 'SELECT email, name, phone, role, status, created_at FROM users WHERE user_id = ?', id)
   if (!old || (!isOwner && old.role !== 'CUSTOMER')) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
+  if (!isOwner && old.status === 'LEFT') throw new ApiError(403, '탈퇴한 회원은 최종관리자만 수정할 수 있습니다.')
   const b = await readBody(c), set: Record<string, string> = {}, log: string[] = []
   const change = (col: string, label: string, v: string, detail = label) => { if (v !== old[col]) { set[col] = v; log.push(detail) } }
 
@@ -409,10 +410,11 @@ admin.put('/users/:id', async (c) => {
   const cols = Object.keys(set) // 위에서 정한 컬럼 이름만 들어간다
   const logout = newPw || set.role || (set.status && set.status !== 'ACTIVE')
   await runChecked(c, [
-    // 그 사이 대상의 역할이 바뀌었거나 내 권한이 없어졌으면 0건
-    db.prepare(`UPDATE users SET ${cols.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE user_id = ? AND role = ?
+    // 그 사이 대상의 역할이나 상태가 바뀌었거나 내 권한이 없어졌으면 0건
+    db.prepare(`UPDATE users SET ${cols.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE user_id = ? AND role = ? AND status = ?
       AND EXISTS (SELECT 1 FROM users m WHERE m.user_id = ? AND m.role = ? AND m.status = 'ACTIVE')`)
-      .bind(...Object.values(set), now(), id, old.role, me.user_id, me.role),
+      .bind(...Object.values(set), now(), id, old.role, old.status, me.user_id, me.role),
+    abortIfNone(db),
     audit(db, me.user_id, '회원수정', 'users', id, log.join(', ')),
     ...(logout ? [db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id), db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id)] : []),
     ...(newPw ? [clearTries(db, old.email, id)] : []),
@@ -421,10 +423,11 @@ admin.put('/users/:id', async (c) => {
 })
 
 admin.put('/users/:id/status', async (c) => {
-  const id = await targetUser(c), db = c.env.DB
+  const { id, role } = await targetUser(c), db = c.env.DB
   const st = (await readBody(c)).status === 'BLOCKED' ? 'BLOCKED' : 'ACTIVE'
   await runChecked(c, [
-    db.prepare(`UPDATE users SET status = ?, updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role <> 'ADMIN'`).bind(st, now(), id),
+    db.prepare(`UPDATE users SET status = ?, updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role = ?`).bind(st, now(), id, role), // 그 사이 역할이 바뀌었으면 0건
+    abortIfNone(db),
     audit(db, uid(c), st === 'BLOCKED' ? '이용정지' : '정지해제', 'users', id),
     db.prepare(`DELETE FROM user_sessions WHERE user_id = ? AND ? = 'BLOCKED'`).bind(id, st),
     db.prepare(`DELETE FROM device_tokens WHERE user_id = ? AND ? = 'BLOCKED'`).bind(id, st),
@@ -433,10 +436,10 @@ admin.put('/users/:id/status', async (c) => {
 })
 
 admin.post('/users/:id/temp-password', async (c) => {
-  const id = await targetUser(c), db = c.env.DB, pw = tempPassword()
-  const { email } = (await one<{ email: string }>(db, 'SELECT email FROM users WHERE user_id = ?', id))!
+  const { id, role, email } = await targetUser(c), db = c.env.DB, pw = tempPassword()
   await runChecked(c, [
-    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y', updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role <> 'ADMIN'`).bind(await hashPassword(pw), now(), id),
+    db.prepare(`UPDATE users SET password_hash = ?, must_change_pw = 'Y', updated_at = ? WHERE user_id = ? AND status <> 'LEFT' AND role = ?`).bind(await hashPassword(pw), now(), id, role),
+    abortIfNone(db),
     audit(db, uid(c), '임시비밀번호발급', 'users', id),
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(id),
