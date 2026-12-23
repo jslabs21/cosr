@@ -79,7 +79,7 @@ async function print() { printing.value = true; await nextTick(); window.print()
 .wrap { background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: 11px 12px; text-align: left; border-bottom: 1px solid #eceeeb; }
-th { background: #f8f9f7; color: var(--sub); font-weight: 600; font-size: 13px; white-space: nowrap; }
+th { text-align: center; background: #f8f9f7; color: var(--sub); font-weight: 600; font-size: 13px; white-space: nowrap; }
 tbody tr:last-child td { border-bottom: 0; }
 .ar { width: 44px; padding-right: 0; } .no, .st { width: 56px; text-align: center; } .cat { width: 112px; text-align: center; } .ti { width: 32%; }
 .ti small { display: none; }
