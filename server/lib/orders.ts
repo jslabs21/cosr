@@ -297,7 +297,20 @@ const DEPOSIT_RAW_KEEP_DAYS = 90
 /** 환불을 마친 뒤 계좌번호와 예금주를 보관하는 기간(일) */
 const REFUND_ACCOUNT_KEEP_DAYS = 30
 
-/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 지난 세션·환불계좌·입금 알림 원문 정리, 공기계 상태 확인 */
+/**
+ * "입금했어요"를 누른 뒤 하루 넘게 확인하지 않은 신청 수를 직원에게 하루 한 번 알린다. 취소는 직원이 판단한다.
+ * 기준은 어제 9시까지 누른 신청이라, 낮에 하루가 지난 신청은 다음 날 아침에 알린다
+ */
+function claimWaitNoti(db: D1Database, at: string) {
+  const day = at.slice(0, 10)
+  return db.prepare(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)
+    SELECT u.user_id, 'CLAIM_WAIT', '입금 확인이 밀린 신청이 있습니다', '입금했다고 알린 지 하루가 넘은 신청이 ' || w.n || '건 있습니다. 통장을 보고 확정하거나, 입금이 없으면 취소해 주세요.', ?1
+      FROM users u JOIN (SELECT count(*) AS n FROM orders WHERE status = 'CLAIMED' AND claimed_at <= ?2) w ON w.n > 0
+     WHERE u.role IN ('STAFF','ADMIN') AND u.status = 'ACTIVE' AND NOT EXISTS (SELECT 1 FROM notifications x WHERE x.noti_type = 'CLAIM_WAIT' AND x.created_at >= ?3)
+    RETURNING noti_id, user_id, title, body`).bind(at, `${addDays(day, -1)} 09:00:00`, `${day} 00:00:00`)
+}
+
+/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 밀린 입금 확인 알림, 지난 세션·환불계좌·입금 알림 원문 정리, 공기계 상태 확인 */
 export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
   await expireOrders(env, wait)
   const db = env.DB
@@ -319,11 +332,12 @@ export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
     db.prepare('UPDATE bank_deposits SET raw_text = NULL WHERE created_at <= ? AND raw_text IS NOT NULL').bind(addMinutes(at, -DEPOSIT_RAW_KEEP_DAYS * 24 * 60)),
     ...deviceAlerts(db, at, s),
   ]
-  // 만료 예정 알림은 새벽에 울리지 않도록 9시 이후에만
+  // 새벽에 울리지 않도록 9시 이후에만 보내는 알림
   if (at.slice(11, 13) >= '09') {
     const last = addDays(at.slice(0, 10), Number(s.PASS_REMIND_DAYS))
     const pc = `p.status = 'ACTIVE' AND p.reminded_at IS NULL AND p.end_date >= substr(?1, 1, 10) AND p.end_date <= ?2`
     stmts.push(
+      claimWaitNoti(db, at),
       db.prepare(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)
         SELECT p.user_id, 'PASS_ENDING', '이용권이 곧 끝납니다', s.name || ' 이용권이 ' || p.end_date || '에 끝납니다. 계속 이용하려면 다시 신청해 주세요.', ?1
           FROM passes p JOIN spaces s ON s.space_id = p.space_id WHERE ${pc} RETURNING noti_id, user_id, title, body`).bind(at, last),

@@ -413,6 +413,25 @@ describe('입금과 자동취소', () => {
     expect(await t.val(`SELECT count(*) FROM audit_logs WHERE action = '입금확인'`)).toBe(1)
     expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'CONFIRMED'`)).toBe(1)
   })
+  test('하루 넘게 확인하지 않은 입금 요청은 매일 9시에 직원에게 한 번 알리고 취소하지 않음', async () => {
+    const claim = async (o = {}) => { const id = (await book(a, o)).body.order_id; await t.call(a, 'POST', `/api/my/orders/${id}/claim`); return id as number }
+    const id = await claim() // 1/5 08:30
+    setNow('2027-01-05 10:00:00'); const late = await claim({ start_hour: 14 })
+    // 앞 테스트에서 등록한 직원도 받는다
+    const crew = (await t.db.prepare(`SELECT user_id FROM users WHERE role IN ('STAFF','ADMIN') AND status = 'ACTIVE'`).all<any>()).results.map((x) => x.user_id).sort()
+    const noti = async () => (await t.db.prepare(`SELECT user_id, body FROM notifications WHERE noti_type = 'CLAIM_WAIT' ORDER BY noti_id`).all<any>()).results
+    setNow('2027-01-06 08:55:00'); await cron(); expect(await noti()).toHaveLength(0)
+    setNow('2027-01-06 09:00:00'); await cron(); await cron()
+    setNow('2027-01-06 15:00:00'); await cron() // 낮에 하루가 지난 신청은 다음 날 아침에
+    expect((await noti()).map((x) => x.user_id).sort()).toEqual(crew)
+    expect((await noti())[0].body).toContain('1건')
+    setNow('2027-01-07 09:00:00'); await cron()
+    expect(await noti()).toHaveLength(crew.length * 2)
+    expect((await noti()).at(-1).body).toContain('2건')
+    for (const x of [id, late]) expect((await order(x)).status).toBe('CLAIMED')
+    for (const x of [id, late]) await t.call(staff, 'POST', `/api/admin/orders/${x}/confirm`)
+    setNow('2027-01-08 09:00:00'); await cron(); expect(await noti()).toHaveLength(crew.length * 2)
+  })
   test('시작 전 알림은 확정 예약에 한 번만', async () => {
     const id = (await book(a, { date: '2027-01-05', start_hour: 12 })).body.order_id
     await t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`)
