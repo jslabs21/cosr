@@ -18,6 +18,8 @@ void attempt(async () => { rooms.value = (await api.get('/admin/spaces')).list.f
 function move(n: number) {
   const [y, m] = month.value.split('-').map(Number), d = new Date(y, m - 1 + n, 1)
   month.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  // 고른 날이 불러온 달 밖이면 아래 시간표가 예약이 없는 것처럼 비어 보인다
+  day.value = today.startsWith(month.value) ? today : `${month.value}-01`
 }
 const byDay = (d: string) => data.value.bookings.filter((b) => b.start_at.startsWith(d))
 const closedOn = (d: string) => data.value.closures.some((c) => c.start_at < `${addDays(d, 1)} 00:00:00` && c.end_at > `${d} 00:00:00`)

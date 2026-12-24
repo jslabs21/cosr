@@ -4,13 +4,13 @@ import DataGrid from '../../components/DataGrid.vue'
 import Modal from '../../components/Modal.vue'
 import Pager from '../../components/Pager.vue'
 import { api } from '../../lib/api'
-import { todayKst, ymdhm } from '../../lib/format'
+import { addDays, todayKst, ymdhm } from '../../lib/format'
 import { fromInput, useList } from '../../lib/list'
 import { ask, attempt, toast } from '../../lib/ui'
 const { rows, total, size, page, loading, load } = useList('/admin/closures')
 const spaces = ref<any[]>([]), f = ref<any>(null)
 void attempt(async () => { spaces.value = (await api.get('/admin/spaces')).list })
-const add = () => { f.value = { space_id: spaces.value[0]?.space_id, start_at: `${todayKst()}T00:00`, end_at: `${todayKst()}T23:00`, reason: '' } }
+const add = () => { f.value = { space_id: spaces.value[0]?.space_id, start_at: `${todayKst()}T00:00`, end_at: `${addDays(todayKst(), 1)}T00:00`, reason: '' } }
 async function save() {
   let n = 0
   if (!(await attempt(async () => { n = (await api.post('/admin/closures', { ...f.value, start_at: fromInput(f.value.start_at), end_at: fromInput(f.value.end_at) })).overlapped }, '등록했습니다.'))) return
@@ -34,7 +34,7 @@ async function del(r: any) { if (await ask('휴무를 삭제할까요?', `${r.sp
         <label class="f">공간<select v-model.number="f.space_id"><option v-for="s in spaces" :key="s.space_id" :value="s.space_id">{{ s.name }}</option></select></label>
         <div class="cols"><label class="f">시작<input v-model="f.start_at" type="datetime-local" required /></label><label class="f">종료<input v-model="f.end_at" type="datetime-local" required /></label></div>
         <label class="f">사유<input v-model="f.reason" maxlength="200" /></label>
-        <p class="sub small">기간과 조금이라도 겹치는 시간은 새로 예약할 수 없습니다. 이미 잡힌 예약은 취소되지 않습니다.</p>
+        <p class="sub small">하루 전체를 막으려면 종료를 다음 날 오전 12:00(0시)로 둡니다. 기간과 조금이라도 겹치는 시간은 새로 예약할 수 없습니다. 이미 잡힌 예약은 취소되지 않습니다.</p>
         <button class="btn main wide">등록</button>
       </form>
     </Modal>

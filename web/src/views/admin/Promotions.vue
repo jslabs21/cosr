@@ -24,11 +24,11 @@ async function save() { const b = f.value; if (await attempt(() => (b.promo_id ?
       <form class="stack" @submit.prevent="save">
         <div class="cols">
           <label class="f">할인명<input v-model="f.name" maxlength="50" required /></label>
-          <label class="f">할인율(%)<input v-model.number="f.discount_rate" type="number" min="1" max="100" required /></label>
+          <label class="f">할인율(%)<input v-model.number="f.discount_rate" type="number" min="1" max="99" required /></label>
           <label class="f">시작일<input v-model="f.start_date" type="date" required /></label>
           <label class="f">종료일<input v-model="f.end_date" type="date" /></label>
         </div>
-        <p class="sub small">종료일을 비우면 중지할 때까지 계속 할인합니다.</p>
+        <p class="sub small">할인율은 99%까지입니다. 종료일을 비우면 중지할 때까지 계속 할인합니다.</p>
         <label class="ck"><input v-model="f.use_yn" type="checkbox" true-value="Y" false-value="N" />사용</label>
         <button class="btn main wide">저장</button>
       </form>

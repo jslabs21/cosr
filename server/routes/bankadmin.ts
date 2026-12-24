@@ -5,7 +5,7 @@ import { alertMin } from '../lib/bankdevice.ts'
 import { newToken, sha256 } from '../lib/crypto.ts'
 import { all, audit, getSettings, isUnique, one, runChecked } from '../lib/db.ts'
 import { linkStmt, NO_DEPOSIT, type Deposit } from '../lib/deposits.ts'
-import { like, paged } from '../lib/list.ts'
+import { filters, like, paged } from '../lib/list.ts'
 import { confirmStmts, findOrder, ORDER_SQL, refundStmts } from '../lib/orders.ts'
 import { addMinutes, now } from '../lib/time.ts'
 import { idParam, int, optText, readBody, text } from '../lib/validate.ts'
@@ -16,19 +16,19 @@ const owner = requireRole('ADMIN')
 const uid = (c: Ctx) => c.get('user').user_id
 
 // ── 입금내역 ─────────────────────────────────────────
-const STATES: Record<string, string> = {
+const stateCond = filters({
   OPEN: `d.match_status IN ('SUGGEST','UNMATCHED')`,
   LINKED: `d.match_status IN ('AUTO','MANUAL')`,
   NEW: `d.match_status = 'NEW'`,
   IGNORED: `d.match_status = 'IGNORED'`,
-}
+})
 // 원문에는 통장 잔액이 있을 수 있어 최종관리자에게만 보낸다
 bankAdmin.get('/bank-deposits', async (c) => paged(c, `SELECT d.deposit_id, CASE WHEN ? = 'ADMIN' THEN d.raw_text END AS raw_text, d.raw_text IS NOT NULL AS has_raw, d.posted_at, d.direction, d.amount, d.depositor_name, d.match_status,
     d.order_id, d.suggest_order_id, d.note, d.handled_at, d.created_at, v.name AS device_name, h.name AS handler, u.name AS user_name, o.depositor_name AS order_depositor
   FROM bank_deposits d JOIN bank_devices v ON v.device_id = d.device_id
   LEFT JOIN orders o ON o.order_id = COALESCE(d.order_id, d.suggest_order_id) LEFT JOIN users u ON u.user_id = o.user_id
   LEFT JOIN users h ON h.user_id = d.handled_by
-  WHERE ${STATES[c.req.query('state') ?? ''] ?? '1 = 1'} ORDER BY d.deposit_id DESC`, c.get('user').role))
+  WHERE ${stateCond(c.req.query('state'))} ORDER BY d.deposit_id DESC`, c.get('user').role))
 
 async function theDeposit(c: Ctx): Promise<Deposit> {
   const d = await one<Deposit>(c.env.DB, 'SELECT * FROM bank_deposits WHERE deposit_id = ?', idParam(c))

@@ -60,7 +60,7 @@ const HOURS = Array.from({ length: 25 }, (_, h) => `${String(h).padStart(2, '0')
       <label class="f">등급<select v-model.number="p.grade_id"><option v-for="x in grades" :key="x.grade_id" :value="x.grade_id">{{ x.name }}</option></select></label>
       <label class="f">상품명<input v-model="p.name" maxlength="50" placeholder="일반석 1개월" required /></label>
       <label class="f">개월수<small>1년은 12</small><input v-model.number="p.months" type="number" min="1" max="24" required /></label>
-      <label class="f">요금(원, 할인 전)<input v-model.number="p.price" type="number" min="0" required /></label>
+      <label class="f">요금(원, 할인 전)<input v-model.number="p.price" type="number" min="1" required /></label>
       <label class="ck"><input v-model="p.use_yn" type="checkbox" true-value="Y" false-value="N" />판매</label>
       <button class="btn main wide">저장</button></form></Modal>
   </div>

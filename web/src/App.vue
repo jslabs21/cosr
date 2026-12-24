@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Modal from './components/Modal.vue'
 import { useAuth } from './lib/auth'
@@ -19,12 +19,15 @@ const adminMenu = computed(() => ADMIN_MENU.filter((g) => !g.admin || auth.isAdm
 // 알림 문구를 popover로 띄워야 열려 있는 창(dialog) 위에 보인다
 const toastEl = ref<HTMLElement>()
 watch(() => ui.toast, (t) => { toastEl.value?.hidePopover(); if (t) toastEl.value?.showPopover() }, { flush: 'post' })
+// 휴대폰에서는 상단이 두 줄이 되거나 상태 표시줄만큼 높아진다. 메뉴는 실제 높이 바로 아래에 붙인다
+const topEl = ref<HTMLElement>(), topH = ref(58)
+onMounted(() => new ResizeObserver(() => { topH.value = topEl.value!.offsetHeight }).observe(topEl.value!, { box: 'border-box' }))
 async function logout() { if (await attempt(() => auth.logout())) await router.push('/login') }
 </script>
 
 <template>
-  <div :class="{ admin: adminMode }">
-    <header class="top">
+  <div :class="{ admin: adminMode }" :style="{ '--top': `${topH}px` }">
+    <header ref="topEl" class="top">
       <button v-if="adminMode" class="burger" :aria-expanded="open" aria-label="메뉴" @click="open = !open">메뉴</button>
       <RouterLink class="brand" :to="adminMode ? '/admin' : '/'">공유오피스</RouterLink>
       <nav v-if="!adminMode" class="cm" aria-label="주 메뉴">
@@ -73,7 +76,7 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
 .acct { margin-left: auto; display: flex; gap: 16px; font-size: 14px; }
 .n { margin-left: 5px; padding: 1px 6px; border-radius: 9px; background: #7fc08f; color: var(--ink); font-size: 12px; }
 .burger { display: none; }
-aside { position: fixed; z-index: 15; top: 58px; bottom: 0; left: 0; width: 200px; padding: 14px 10px 24px; overflow-y: auto; background: #fff; border-right: 1px solid var(--line); }
+aside { position: fixed; z-index: 15; top: var(--top); bottom: 0; left: 0; width: 200px; padding: 14px 10px calc(24px + env(safe-area-inset-bottom)); overflow-y: auto; background: #fff; border-right: 1px solid var(--line); }
 aside p { padding: 14px 12px 4px; font-size: 13px; color: var(--sub); }
 aside a { display: block; padding: 9px 12px; border-radius: 8px; text-decoration: none; font-weight: 500; }
 aside a:hover { background: var(--bg); }
@@ -94,7 +97,7 @@ aside a.router-link-exact-active { background: var(--soft); color: var(--main-d)
   .burger { display: block; border: 1px solid #59625c !important; border-radius: 8px; padding: 5px 10px !important; }
   aside { display: none; }
   aside.open { display: block; width: 230px; }
-  .shade { display: block; position: fixed; inset: 58px 0 0; z-index: 14; background: rgb(0 0 0 / .4); }
+  .shade { display: block; position: fixed; inset: var(--top) 0 0; z-index: 14; background: rgb(0 0 0 / .4); }
   .admin main { margin-left: 0; }
 }
 </style>

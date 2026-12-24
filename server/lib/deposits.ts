@@ -88,8 +88,13 @@ export async function matchDeposit(env: Env, wait: Wait, id: number): Promise<vo
       const used = await one(db, `SELECT 1 FROM orders o WHERE o.amount = ? AND o.confirm_method = 'STAFF' AND o.confirmed_at >= ? AND ${NO_DEPOSIT} LIMIT 1`,
         d.amount, addMinutes(d.posted_at, -CLOCK_MIN))
       if (used) r = { ...r, kind: 'SUGGEST', note: '직원이 입금 연결 없이 확정한 같은 금액의 신청이 있음. 이미 쓴 입금인지 확인' }
-      // 이미 와 있던 입금은 이름과 금액을 아는 다른 사람이 맞춰 신청할 수 있다. 회원 이름까지 같을 때만 확정
-      else if (d.match_status !== 'NEW' && normName(r.order.user_name) !== normName(d.depositor_name)) r = { ...r, kind: 'SUGGEST', note: '입금한 뒤에 들어온 신청이고 회원 이름이 다름' }
+      // 신청보다 먼저 들어온 입금은 이름과 금액을 아는 다른 사람이 맞춰 신청할 수 있다.
+      // 회원 이름까지 같고, 그 회원정보가 입금보다 먼저 있던 것일 때만 확정 (이름을 바꾸고 신청하는 경우를 막음)
+      else if (d.match_status !== 'NEW' || r.order.created_at > d.posted_at) {
+        const u = await one(db, 'SELECT 1 FROM users WHERE user_id = ?1 AND created_at < ?2 AND COALESCE(updated_at, created_at) < ?2', r.order.user_id, d.posted_at)
+        if (normName(r.order.user_name) !== normName(d.depositor_name)) r = { ...r, kind: 'SUGGEST', note: '입금한 뒤에 들어온 신청이고 회원 이름이 다름' }
+        else if (!u) r = { ...r, kind: 'SUGGEST', note: '입금한 뒤에 가입했거나 회원정보를 바꾼 고객의 신청' }
+      }
     }
     if (r.kind === 'CONFIRM' && mode === 'SHADOW') r = { ...r, kind: 'SUGGEST', note: '자동 확정 대상(맞추기만 하는 중)' }
 

@@ -13,5 +13,8 @@ export async function paged(c: Ctx, sql: string, ...args: (string | number | nul
   return c.json({ list, total: cnt!.n, page, size: PAGE })
 }
 
+/** 주소의 상태값을 정해 둔 조건으로 바꾼다. 없는 값이면 전체. constructor 같은 기본 속성 이름은 걸러 낸다 */
+export const filters = (conds: Record<string, string>) => (key?: string) => (key && Object.hasOwn(conds, key) ? conds[key] : '1 = 1')
+
 /** 검색어(q). %와 _는 글자 그대로 찾는다 */
 export const like = (c: Ctx, change = (q: string) => q) => `%${change((c.req.query('q') ?? '').trim()).replace(/[\\%_]/g, '\\$&')}%`

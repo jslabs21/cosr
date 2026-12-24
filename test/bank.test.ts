@@ -52,6 +52,8 @@ const order = (id: number) => t.db.prepare('SELECT o.*, b.status AS b_status FRO
 const deps = async () => (await t.db.prepare('SELECT * FROM bank_deposits ORDER BY deposit_id').all<any>()).results
 const last = async () => (await deps()).at(-1)
 const count = (type: string) => t.val(`SELECT count(*) FROM notifications WHERE noti_type = '${type}'`)
+/** 환불 처리 화면처럼 계좌를 본 뒤 완료 처리 */
+const refundDone = async (id: unknown, o = {}) => t.call(staff, 'POST', `/api/admin/refunds/${id}/done`, { account_version: (await t.call(staff, 'GET', `/api/admin/refunds/${id}/account`)).body.version, ...o })
 const link = (id: number, body: object, tk = staff) => t.call(tk, 'POST', `/api/admin/bank-deposits/${id}/link`, body)
 
 describe('공기계 인증', () => {
@@ -218,10 +220,10 @@ describe('자동 확정', () => {
     expect(Object.keys(BANK_PARSERS).filter((k) => /messag|mms|sms|talk|telegram|whatsapp|line\.android/i.test(k))).toEqual([])
   })
   test('신청보다 1시간 넘게 앞선 입금은 쓰지 않음', async () => {
-    const id = await book(a)
-    await pay('입금 6,000원 홍길동', { posted_at: '2027-01-05 07:29:00' })
+    const id = await book(a, { depositor_name: '고객A' }) // 입금이 신청보다 앞서면 회원 이름까지 같아야 확정
+    await pay('입금 6,000원 고객A', { posted_at: '2027-01-05 07:29:00' })
     expect((await order(id)).status).toBe('PENDING')
-    await pay('입금 6,000원 홍길동 잔액 1', { posted_at: '2027-01-05 07:31:00' })
+    await pay('입금 6,000원 고객A 잔액 1', { posted_at: '2027-01-05 07:31:00' })
     expect((await order(id)).status).toBe('PAID')
   })
   test('출금은 무시, 모르는 문구와 규칙이 없는 은행은 저장만', async () => {
@@ -265,7 +267,7 @@ describe('자동 확정', () => {
     const id = await book(a)
     await pay('입금 6,000원 홍길동')
     await t.call(a, 'POST', `/api/my/orders/${id}/cancel`, { expect_refund: true, bank_name: '국민', account_no: '123-456-789', holder_name: '홍길동' })
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${await t.val('SELECT refund_id FROM refunds')}/done`, {})).status).toBe(200)
+    expect((await refundDone(await t.val('SELECT refund_id FROM refunds'))).status).toBe(200)
     expect(await order(id)).toMatchObject({ status: 'REFUNDED', confirm_method: 'AUTO', confirmed_by: null, confirmed_at: START })
   })
   test('R2 입금한 뒤에 신청하면 5분 작업이 확정. 직원 알림은 한 번만', async () => {
@@ -301,6 +303,20 @@ describe('자동 확정', () => {
     const id = await book(b, { depositor_name: '고객A' }); await cron()
     expect((await order(id)).status).toBe('PENDING')
     expect(await last()).toMatchObject({ match_status: 'SUGGEST', suggest_order_id: id })
+  })
+  test('B8 입금 뒤에 이름을 입금자명으로 바꾸거나 늦게 온 첫 알림이어도 추천만', async () => {
+    const rename = (name: string) => t.call(b, 'PUT', '/api/me', { name, phone: '010-0000-0000' })
+    await pay('입금 6,000원 고객A')
+    setNow('2027-01-05 08:33:00')
+    expect((await rename('고객A')).status).toBe(200)
+    const id = await book(b, { depositor_name: '고객A' }); await cron()
+    expect((await order(id)).status).toBe('PENDING')
+    // 폰이 끊겨 입금 알림이 신청보다 늦게 들어온 경우
+    await t.db.prepare('DELETE FROM bank_deposits').run()
+    await pay('입금 6,000원 고객A 잔액 1', { posted_at: START })
+    expect((await order(id)).status).toBe('PENDING')
+    expect(await last()).toMatchObject({ match_status: 'SUGGEST', suggest_order_id: id })
+    await t.db.prepare(`UPDATE users SET name = '고객B', updated_at = NULL WHERE user_id = 4`).run()
   })
   test('R2 이미 환불·확정에 쓴 주문을 추천한 입금은 다시 맞추지 않음', async () => {
     const id = await book(a, { depositor_name: '홍길동이' })
@@ -398,7 +414,7 @@ describe('매출과 환불', () => {
     expect((await link((await last()).deposit_id, { order_id: id, amount_ok: true, refund_amount: 2000 })).status).toBe(200)
     const n = await rid()
     await t.call(staff, 'PUT', `/api/admin/refunds/${n}/account`, { bank_name: '국민', account_no: '123456789', holder_name: '홍길동' })
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${n}/done`, {})).status).toBe(200)
+    expect((await refundDone(n)).status).toBe(200)
     expect(await summary()).toEqual([2000, 2000])
     const split = await book(b)
     await pay('입금 1,000원 나눔')
@@ -440,7 +456,7 @@ describe('매출과 환불', () => {
     await t.call(a, 'POST', `/api/my/orders/${id2}/claim`)
     await t.call(a, 'POST', `/api/my/orders/${id2}/cancel`, { expect_refund: true, bank_name: '국민', account_no: '123-456-789', holder_name: '홍길동' })
     await pay('입금 3,000원 홍길동')
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${await rid()}/done`, { deposit_checked: true })).status).toBe(200)
+    expect((await refundDone(await rid(), { deposit_checked: true })).status).toBe(200)
     expect(await last()).toMatchObject({ match_status: 'MANUAL', order_id: id2 })
     const next = await book(a, { start_hour: 14, hours: 1 }); await cron()
     expect((await order(next)).status).toBe('PENDING')

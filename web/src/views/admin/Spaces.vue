@@ -65,8 +65,8 @@ async function save() {
           <label class="f">이름<input v-model="f.name" maxlength="50" required /></label>
           <label class="f">정원<input v-model.number="f.capacity" type="number" min="1" required /></label>
           <template v-if="f.space_type === 'ROOM'">
-            <label class="f">1시간 요금(원)<input v-model.number="f.hourly_price" type="number" min="0" required /></label>
-            <label class="f">1일권 요금(원)<input v-model.number="f.day_price" type="number" min="0" placeholder="비우면 판매 안 함" /></label>
+            <label class="f">1시간 요금(원)<input v-model.number="f.hourly_price" type="number" min="1" required /></label>
+            <label class="f">1일권 요금(원)<input v-model.number="f.day_price" type="number" min="1" placeholder="비우면 판매 안 함" /></label>
           </template>
           <label v-else class="f">좌석 등급<select v-model.number="f.grade_id" required><option v-for="g in d.grades" :key="g.grade_id" :value="g.grade_id">{{ g.name }}</option></select></label>
           <label class="f">순서<input v-model.number="f.sort_no" type="number" min="0" required /></label>

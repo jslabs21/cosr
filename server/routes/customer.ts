@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { ApiError, type AppEnv, type Ctx } from '../env.ts'
 import { limitTry, requireRole } from '../lib/auth.ts'
-import { encryptAccount } from '../lib/crypto.ts'
-import { all, getSettings, notiStaff, one, runChecked, waiter } from '../lib/db.ts'
+import { encryptAccount, maskAccount, maskSaved } from '../lib/crypto.ts'
+import { all, audit, getSettings, notiStaff, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { holdCancel } from '../lib/bankdevice.ts'
 import { waitingForStaff } from '../lib/depositwait.ts'
 import { cancelOrder, createBooking, createPass, describe, expireOrders, findOrder, ORDER_SQL, refundable, type OrderRow } from '../lib/orders.ts'
@@ -99,7 +99,7 @@ async function readAccount(c: Ctx, b: Body) {
   const bank = text(b, 'bank_name', '은행', 30), holder = text(b, 'holder_name', '예금주', 30)
   const no = text(b, 'account_no', '계좌번호', 30).replace(/[\s-]/g, '')
   if (!/^\d{6,20}$/.test(no)) throw new ApiError(400, '계좌번호는 숫자로 입력해 주세요.')
-  return { bank, holder, enc: await encryptAccount(no, c.env.ACCOUNT_KEY) }
+  return { bank, holder, no, enc: await encryptAccount(no, c.env.ACCOUNT_KEY) }
 }
 
 customer.post('/orders/:id/cancel', async (c) => {
@@ -117,13 +117,24 @@ customer.post('/orders/:id/cancel', async (c) => {
   return c.json({ ok: true })
 })
 
-/** 직원이 취소한 경우 등 환불계좌를 나중에 입력 */
+/** 직원이 취소한 경우 등 환불계좌를 나중에 입력하거나 바꿈. 이미 있던 계좌를 바꾸면 본인과 직원에게 알린다 */
 customer.put('/orders/:id/refund-account', async (c) => {
-  const o = await ownOrder(c)
+  const o = await ownOrder(c), db = c.env.DB
+  await limitTry(c, `account:${o.user_id}`)
   const a = await readAccount(c, await readBody(c))
-  const r = await c.env.DB.prepare(`UPDATE refunds SET bank_name = ?, account_enc = ?, holder_name = ? WHERE order_id = ? AND status = 'WAIT'`)
-    .bind(a.bank, a.enc, a.holder, o.order_id).run()
-  if (!r.meta.changes) throw new ApiError(409, '환불 대기 중인 신청이 아닙니다.')
+  const r = await one<{ refund_id: number; bank_name: string | null; account_enc: string | null }>(db,
+    `SELECT refund_id, bank_name, account_enc FROM refunds WHERE order_id = ? AND status = 'WAIT'`, o.order_id)
+  if (!r) throw new ApiError(409, '환불 대기 중인 신청이 아닙니다.')
+  const after = maskAccount(a.bank, a.no)
+  await runChecked(c, [
+    db.prepare(`UPDATE refunds SET bank_name = ?, account_enc = ?, holder_name = ? WHERE refund_id = ? AND status = 'WAIT' AND account_enc IS ?`)
+      .bind(a.bank, a.enc, a.holder, r.refund_id, r.account_enc),
+    audit(db, o.user_id, '환불계좌입력', 'refunds', r.refund_id, `고객이 ${r.account_enc ? '변경' : '입력'}: ${await maskSaved(r, c.env.ACCOUNT_KEY)} → ${after}`),
+    ...(r.account_enc ? [
+      notiUser(db, o.user_id, 'REFUND_ACCOUNT', '환불계좌가 변경되었습니다', `${describe(o)} 건의 환불계좌가 ${after}(으)로 바뀌었습니다. 직접 바꾸신 것이 아니라면 바로 문의해 주세요.`),
+      notiStaff(db, 'REFUND_ACCOUNT', '고객이 환불계좌를 바꿨습니다', `${o.user_name} 님, ${describe(o)}: ${after}. 송금 전에 계좌를 다시 확인해 주세요.`),
+    ] : []),
+  ])
   return c.json({ ok: true })
 })
 

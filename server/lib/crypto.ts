@@ -56,3 +56,9 @@ export async function decryptAccount(enc: string, secret?: string): Promise<stri
     { name: 'AES-GCM', iv: Buffer.from(iv, 'base64url') }, await accountKey(secret), Buffer.from(data, 'base64url'))
   return new TextDecoder().decode(out)
 }
+
+/** 이력·알림용 계좌 표시: 은행과 뒤 4자리만 */
+export const maskAccount = (bank: string | null, no: string) => `${bank ?? ''} ****${no.slice(-4)}`
+/** 저장된 환불계좌를 가려서 표시. 바꾸기 전 계좌를 이력에 남길 때 쓴다 */
+export const maskSaved = async (r: { bank_name: string | null; account_enc: string | null }, secret?: string) =>
+  r.account_enc ? decryptAccount(r.account_enc, secret).then((no) => maskAccount(r.bank_name, no), () => `${r.bank_name} (읽을 수 없음)`) : '없음'

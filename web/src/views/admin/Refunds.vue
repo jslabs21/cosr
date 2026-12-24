@@ -26,8 +26,9 @@ async function act(path: string, okText: string, body = {}) {
   if (await attempt(() => api.post(`/admin/refunds/${cur.value.refund_id}/${path}`, body), okText)) cur.value = null
   busy.value = false
   await load()
+  if (cur.value) await open(cur.value) // 거부되면 바뀐 계좌를 다시 보여준다
 }
-const done = async () => { if (await ask('송금을 마쳤나요?', `${acc.value.bank_name} ${acc.value.account_no} ${acc.value.holder_name}\n${won(cur.value.refund_amount)}`, '환불 완료')) await act('done', '환불 완료로 처리했습니다.', { deposit_checked: checked.value }) }
+const done = async () => { if (await ask('송금을 마쳤나요?', `${acc.value.bank_name} ${acc.value.account_no} ${acc.value.holder_name}\n${won(cur.value.refund_amount)}`, '환불 완료')) await act('done', '환불 완료로 처리했습니다.', { deposit_checked: checked.value, account_version: acc.value.version }) }
 const none = async () => { if (await ask('입금 내역이 없나요?', '통장에 입금이 없었던 경우에만 사용하세요. 환불 없이 취소로 끝나고 고객에게 알림이 갑니다.', '입금 없음으로 종료', true)) await act('void', '종료했습니다.') }
 async function saveAcc() {
   if (!(await attempt(() => api.put(`/admin/refunds/${cur.value.refund_id}/account`, form.value), '저장했습니다.'))) return

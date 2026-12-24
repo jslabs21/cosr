@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
 import { ApiError, type AppEnv, type Ctx } from '../env.ts'
 import { clearTries, requireRole } from '../lib/auth.ts'
-import { decryptAccount, encryptAccount, hashPassword, tempPassword } from '../lib/crypto.ts'
+import { decryptAccount, encryptAccount, hashPassword, maskAccount, maskSaved, sha256, tempPassword } from '../lib/crypto.ts'
 import { abortIfNone, all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { attachSuggested } from '../lib/deposits.ts'
-import { like, paged } from '../lib/list.ts'
+import { filters, like, paged } from '../lib/list.ts'
 import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, ORDER_SQL, refundable, refundStmts, type OrderRow } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
 import { date, dateTime, idParam, int, loginId, optText, password, phone, pick, readBody, text, yn, type Body } from '../lib/validate.ts'
@@ -127,11 +127,8 @@ admin.get('/refunds/:id/account', async (c) => {
   const no = await decryptAccount(r.account_enc, c.env.ACCOUNT_KEY)
   await c.env.DB.prepare(`INSERT INTO audit_logs (user_id, action, target_table, target_id, created_at) VALUES (?, '환불계좌조회', 'refunds', ?, ?)`)
     .bind(uid(c), String(r.refund_id), now()).run()
-  return c.json({ bank_name: r.bank_name, account_no: no, holder_name: r.holder_name })
+  return c.json({ bank_name: r.bank_name, account_no: no, holder_name: r.holder_name, version: sha256(r.account_enc) })
 })
-
-/** 이력용 계좌 표시: 은행과 뒤 4자리만 */
-const maskAccount = (bank: string | null, no: string) => `${bank ?? ''} ****${no.slice(-4)}`
 
 /** 고객이 전화 등으로 알려 준 계좌를 직원이 대신 입력. 고객에게 알리고 변경 전·후를 이력에 남긴다 */
 admin.put('/refunds/:id/account', async (c) => {
@@ -140,9 +137,7 @@ admin.put('/refunds/:id/account', async (c) => {
   const bank = text(b, 'bank_name', '은행', 30), holder = text(b, 'holder_name', '예금주', 30)
   const no = text(b, 'account_no', '계좌번호', 30).replace(/[\s-]/g, '')
   if (!/^\d{6,20}$/.test(no)) throw new ApiError(400, '계좌번호는 숫자로 입력해 주세요.')
-  const before = r.account_enc
-    ? await decryptAccount(r.account_enc, c.env.ACCOUNT_KEY).then((x) => maskAccount(r.bank_name, x), () => `${r.bank_name} (읽을 수 없음)`)
-    : '없음'
+  const before = await maskSaved(r, c.env.ACCOUNT_KEY)
   const after = maskAccount(bank, no)
   const o = (await findOrder(db, r.order_id))!
   await runChecked(c, [
@@ -155,16 +150,20 @@ admin.put('/refunds/:id/account', async (c) => {
   return c.json({ ok: true })
 })
 
-/** 송금을 마친 뒤 완료 처리. 직원이 입금을 확인한 적 없는 주문은 deposit_checked가 있어야 한다 */
+/**
+ * 송금을 마친 뒤 완료 처리. 직원이 입금을 확인한 적 없는 주문은 deposit_checked가 있어야 한다.
+ * account_version은 직원이 본 계좌의 버전. 보는 사이 고객이 계좌를 바꿨으면 거부해서 다시 확인하게 한다
+ */
 admin.post('/refunds/:id/done', async (c) => {
   const r = await theRefund(c)
-  const checked = (await readBody(c)).deposit_checked === true
+  const b = await readBody(c), checked = b.deposit_checked === true
   if (!r.account_enc) throw new ApiError(409, '환불계좌가 아직 입력되지 않았습니다.')
+  if (b.account_version !== sha256(r.account_enc)) throw new ApiError(409, '환불계좌가 바뀌었습니다. 송금한 계좌와 같은지 다시 확인해 주세요.')
   const db = c.env.DB, at = now()
   const o = (await findOrder(db, r.order_id))!
   if (!o.confirmed_at && !checked) throw new ApiError(409, '입금을 확인한 적이 없는 주문입니다. 통장에서 입금을 먼저 확인해 주세요.')
   await runChecked(c, [
-    db.prepare(`UPDATE refunds SET status = 'DONE', processed_by = ?, processed_at = ? WHERE refund_id = ? AND status = 'WAIT'`).bind(uid(c), at, r.refund_id),
+    db.prepare(`UPDATE refunds SET status = 'DONE', processed_by = ?, processed_at = ? WHERE refund_id = ? AND status = 'WAIT' AND account_enc IS ?`).bind(uid(c), at, r.refund_id, r.account_enc),
     // 입금 확인자도 함께 기록해야 매출(입금 - 환불)이 맞는다. 공기계가 자동 확정한 주문은 확인자를 비워 둔다
     db.prepare(`UPDATE orders SET status = 'REFUNDED', confirmed_by = CASE WHEN confirm_method = 'AUTO' THEN confirmed_by ELSE COALESCE(confirmed_by, ?) END, confirmed_at = COALESCE(confirmed_at, ?)
       WHERE order_id = ? AND changes() > 0`).bind(uid(c), at, r.order_id),
@@ -206,14 +205,14 @@ admin.get('/calendar', async (c) => {
 // ── 월 이용권 ────────────────────────────────────────
 admin.get('/passes', async (c) => {
   const day = today(), soon = addDays(day, Number((await getSettings(c.env.DB)).PASS_REMIND_DAYS))
-  const conds: Record<string, string> = {
+  const conds = filters({
     ACTIVE: `p.status = 'ACTIVE' AND p.end_date >= '${day}'`,
     ENDING: `p.status = 'ACTIVE' AND p.end_date BETWEEN '${day}' AND '${soon}'`,
     ENDED: `p.status = 'ACTIVE' AND p.end_date < '${day}'`,
     HOLD: `p.status = 'HOLD'`,
     CANCELLED: `p.status = 'CANCELLED'`,
-  }
-  const cond = conds[c.req.query('state') ?? ''] ?? '1 = 1'
+  })
+  const cond = conds(c.req.query('state'))
   return paged(c, `${ORDER_SQL} WHERE o.order_type = 'PASS' AND ${cond} ORDER BY p.end_date, o.order_id`)
 })
 
@@ -234,8 +233,8 @@ async function spaceValues(c: Ctx, b: Body) {
   if (!room && b.space_type !== 'SEAT') throw new ApiError(400, '공간 종류를 선택해 주세요.')
   const v = [
     int(b, 'branch_id', '지점', 1), room ? 'ROOM' : 'SEAT', text(b, 'name', '공간명', 50), int(b, 'capacity', '정원', 1, 1000),
-    room ? int(b, 'hourly_price', '시간당 요금') : null,
-    room && b.day_price !== null && b.day_price !== undefined ? int(b, 'day_price', '1일권 요금') : null,
+    room ? int(b, 'hourly_price', '시간당 요금', 1) : null,
+    room && b.day_price !== null && b.day_price !== undefined ? int(b, 'day_price', '1일권 요금', 1) : null,
     room ? null : int(b, 'grade_id', '좌석 등급', 1),
     imagePath(b, 'space'), optText(b, 'description', '설명', 500), int(b, 'sort_no', '정렬순서', 0, 9999), yn(b, 'use_yn'),
   ]
@@ -301,7 +300,7 @@ async function saveProduct(c: Ctx, id: number | null) {
   const b = await readBody(c), db = c.env.DB
   const grade = int(b, 'grade_id', '좌석 등급', 1), months = int(b, 'months', '개월수', 1, 24)
   if (!(await one(db, 'SELECT 1 FROM seat_grades WHERE grade_id = ?', grade))) throw new ApiError(400, '좌석 등급을 확인해 주세요.')
-  const v = [grade, text(b, 'name', '상품명', 50), months, int(b, 'price', '요금'), yn(b, 'use_yn')]
+  const v = [grade, text(b, 'name', '상품명', 50), months, int(b, 'price', '요금', 1), yn(b, 'use_yn')]
   try {
     await runChecked(c, [
       id ? db.prepare('UPDATE pass_products SET grade_id = ?, name = ?, months = ?, price = ?, use_yn = ? WHERE product_id = ?').bind(...v, id)
@@ -524,7 +523,7 @@ async function savePromo(c: Ctx, id: number | null) {
       AND start_date <= COALESCE(?3, '9999-12-31') AND COALESCE(end_date, '9999-12-31') >= ?2 LIMIT 1`, id ?? 0, start, end)
     if (dup) throw new ApiError(409, `기간이 겹치는 할인이 있습니다: ${dup.name}`)
   }
-  const v = [text(b, 'name', '할인명', 50), int(b, 'discount_rate', '할인율', 1, 100), start, end, use]
+  const v = [text(b, 'name', '할인명', 50), int(b, 'discount_rate', '할인율', 1, 99), start, end, use]
   await runChecked(c, [
     id ? db.prepare('UPDATE promotions SET name = ?, discount_rate = ?, start_date = ?, end_date = ?, use_yn = ? WHERE promo_id = ?').bind(...v, id)
       : db.prepare('INSERT INTO promotions (name, discount_rate, start_date, end_date, use_yn, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(...v, now()),
@@ -544,7 +543,7 @@ const SETTING_RULES: Record<string, (v: string) => boolean> = {
 admin.get('/settings', owner, async (c) => c.json({ list: await all(c.env.DB, 'SELECT setting_key, setting_value, description, updated_at FROM settings') }))
 admin.put('/settings', owner, async (c) => {
   const b = await readBody(c), db = c.env.DB, old = await getSettings(db)
-  const changed = Object.entries(b).filter(([k, v]) => k in SETTING_RULES && old[k] !== v) as [string, string][]
+  const changed = Object.entries(b).filter(([k, v]) => Object.hasOwn(SETTING_RULES, k) && old[k] !== v) as [string, string][]
   for (const [k, v] of changed) if (typeof v !== 'string' || !SETTING_RULES[k](v)) throw new ApiError(400, `설정값을 확인해 주세요. (${k})`)
   const next = { ...old, ...Object.fromEntries(changed) }
   if (next.CLOSE_TIME <= next.OPEN_TIME) throw new ApiError(400, '운영 종료는 시작보다 늦어야 합니다.')

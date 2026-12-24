@@ -43,7 +43,7 @@ label.ck { display: inline-flex; align-items: center; gap: 8px; min-height: 34px
 .pre { white-space: pre-wrap; }
 .warn { background: #fdf4e3; border: 1px solid #efd9ad; color: #5f3b00; border-radius: var(--r); padding: 12px 14px; }
 
-.page { width: min(1080px, 100%); margin: 0 auto; padding: 24px 20px 48px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.page { width: min(1080px, 100%); margin: 0 auto; padding: 24px 20px calc(48px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .page.narrow { width: min(520px, 100%); }
 
 dl.kv { display: grid; grid-template-columns: minmax(84px, auto) minmax(0, 1fr); gap: 10px 18px; margin: 0; }

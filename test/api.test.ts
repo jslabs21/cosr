@@ -25,6 +25,8 @@ const book = (tk: string, o = {}) => t.call(tk, 'POST', '/api/my/bookings', hour
 const pass = (tk: string, o = {}) => t.call(tk, 'POST', '/api/my/passes', { space_id: 3, product_id: 1, start_date: '2027-01-10', depositor_name: '홍길동', ...o })
 const order = async (id: number) => t.db.prepare('SELECT * FROM orders WHERE order_id = ?').bind(id).first<any>()
 const cron = () => scheduled(t.env, () => {})
+/** 환불 처리 화면에서 본 계좌의 버전 */
+const version = async (rid: unknown) => (await t.call(staff, 'GET', `/api/admin/refunds/${rid}/account`)).body.version as string
 const ACC = { bank_name: '국민', account_no: '123-456-789', holder_name: '홍길동' }
 
 describe('로그인과 권한', () => {
@@ -327,6 +329,12 @@ describe('회의실 예약', () => {
     setNow('2027-01-07 08:00:00')
     expect(await order((await book(b, { date: '2027-01-08' })).body.order_id)).toMatchObject({ amount: 6000 })
   })
+  test('0원 신청이 생기지 않도록 100% 할인과 0원 요금은 거부', async () => {
+    expect((await t.call(admin, 'POST', '/api/admin/promotions', { name: '무료', discount_rate: 100, start_date: '2027-01-05' })).status).toBe(400)
+    expect((await t.call(admin, 'POST', '/api/admin/products', { grade_id: 1, name: '무료', months: 2, price: 0 })).status).toBe(400)
+    const room = { branch_id: 1, space_type: 'ROOM', name: '무료', capacity: 1, hourly_price: 1000, day_price: 1000, sort_no: 0 }
+    for (const o of [{ hourly_price: 0 }, { day_price: 0 }]) expect((await t.call(admin, 'POST', '/api/admin/spaces', { ...room, ...o })).status).toBe(400)
+  })
   test('1일권은 14시 시작까지, 자정까지 잠금', async () => {
     const h = (await t.call(null, 'GET', '/api/rooms/1?date=2027-01-07')).body.hours
     expect(h[14].day_ok).toBe(true)
@@ -439,10 +447,11 @@ describe('취소와 환불', () => {
     expect(await t.val('SELECT amount FROM refunds')).toBe(6000)
     expect(await t.val('SELECT account_enc FROM refunds')).not.toContain('123456789')
     const rid = await t.val('SELECT refund_id FROM refunds')
-    expect((await t.call(staff, 'GET', `/api/admin/refunds/${rid}/account`)).body).toEqual({ bank_name: '국민', account_no: '123456789', holder_name: '홍길동' })
+    expect((await t.call(staff, 'GET', `/api/admin/refunds/${rid}/account`)).body).toMatchObject({ bank_name: '국민', account_no: '123456789', holder_name: '홍길동' })
     expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/void`)).status).toBe(409)
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, {})).status).toBe(200)
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, {})).status).toBe(409)
+    const seen = { account_version: await version(rid) }
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, seen)).status).toBe(200)
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, seen)).status).toBe(409)
     expect((await order(id)).status).toBe('REFUNDED')
     expect((await t.call(staff, 'GET', '/api/admin/dashboard')).body.summary).toMatchObject({ sales: 6000, refunds: 6000, refund_wait: 0 })
   })
@@ -556,9 +565,10 @@ describe('보안 검사 회귀', () => {
   }
   test('S1 입금 확인이 없는 주문은 확인값이 있어야 환불 완료', async () => {
     const id = await claimCancel(a), rid = await t.val('SELECT refund_id FROM refunds')
-    for (const body of [{}, { deposit_checked: 'true' }]) expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, body)).status).toBe(409)
+    const account_version = await version(rid)
+    for (const body of [{ account_version }, { account_version, deposit_checked: 'true' }]) expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, body)).status).toBe(409)
     expect((await order(id!)).status).toBe('REFUND_WAIT')
-    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { deposit_checked: true })).status).toBe(200)
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { account_version, deposit_checked: true })).status).toBe(200)
     expect(await order(id!)).toMatchObject({ status: 'REFUNDED', confirmed_by: 2 })
     expect(await t.val(`SELECT detail FROM audit_logs WHERE action = '환불완료'`)).toContain('통장 입금 확인함')
     expect((await t.call(staff, 'GET', '/api/admin/dashboard')).body.summary).toMatchObject({ sales: 6000, refunds: 6000 })
@@ -569,6 +579,17 @@ describe('보안 검사 회귀', () => {
     expect((await t.call(staff, 'PUT', `/api/admin/refunds/${rid}/account`, { bank_name: '신한', holder_name: '김', account_no: '9876543210' })).status).toBe(200)
     expect(await t.val(`SELECT detail FROM audit_logs WHERE action = '환불계좌입력'`)).toBe('국민 ****6789 → 신한 ****3210')
     expect(await t.val(`SELECT count(*) FROM notifications WHERE user_id = 3 AND noti_type = 'REFUND_ACCOUNT' AND body LIKE '%****3210%' AND body NOT LIKE '%9876543210%'`)).toBe(1)
+  })
+  test('고객이 환불계좌를 바꾸면 이력과 알림이 남고, 직원이 본 계좌와 다르면 환불 완료 거부', async () => {
+    const id = await claimCancel(a), rid = await t.val('SELECT refund_id FROM refunds')
+    const seen = await version(rid)
+    expect((await t.call(a, 'PUT', `/api/my/orders/${id}/refund-account`, { bank_name: '신한', holder_name: '김', account_no: '9876543210' })).status).toBe(200)
+    expect(await t.db.prepare(`SELECT user_id, detail FROM audit_logs WHERE action = '환불계좌입력'`).first()).toEqual({ user_id: 3, detail: '고객이 변경: 국민 ****6789 → 신한 ****3210' })
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'REFUND_ACCOUNT' AND user_id IN (1, 2, 3) AND body LIKE '%****3210%' AND body NOT LIKE '%9876543210%'`)).toBe(3)
+    const done = (o: object) => t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { deposit_checked: true, ...o })
+    expect([(await done({})).status, (await done({ account_version: seen })).status]).toEqual([409, 409])
+    expect((await order(id!)).status).toBe('REFUND_WAIT')
+    expect((await done({ account_version: await version(rid) })).status).toBe(200)
   })
   test('S4 푸시 토큰은 계정당 최근 5개', async () => {
     for (let i = 0; i < 8; i++) {
@@ -605,7 +626,7 @@ describe('보안 검사 회귀', () => {
   test('S7 환불 완료 30일 뒤 계좌번호와 예금주만 삭제', async () => {
     await claimCancel(a)
     const rid = await t.val('SELECT refund_id FROM refunds')
-    await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { deposit_checked: true })
+    await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { account_version: await version(rid), deposit_checked: true })
     await claimCancel(b) // 환불 대기로 남는 건
     const get = (st: string) => t.db.prepare('SELECT * FROM refunds WHERE status = ?').bind(st).first<any>()
     const done = await get('DONE'), wait = await get('WAIT')
@@ -624,6 +645,10 @@ describe('보안 검사 회귀', () => {
     expect(await t.val('SELECT count(*) FROM audit_logs')).toBe(logs)
     expect((await t.call(staff, 'GET', '/api/admin/refunds?status=DONE')).body.list[0]).toMatchObject({ has_account: 0, refund_amount: done.amount, refund_status: 'DONE' })
     expect((await t.call(staff, 'GET', `/api/admin/refunds/${rid}/account`)).body.account_no).toBeNull()
+  })
+  test('목록 상태값에 객체 기본 속성 이름이 와도 오류가 나지 않음', async () => {
+    for (const p of ['passes', 'bank-deposits']) expect((await t.call(staff, 'GET', `/api/admin/${p}?state=constructor`)).status).toBe(200)
+    expect((await t.call(admin, 'PUT', '/api/admin/settings', { constructor: '1' })).status).toBeLessThan(500)
   })
   test('S8 비정상 쪽 번호', async () => {
     for (const p of ['1e999', '-1', 'abc', '1e300']) expect((await t.call(staff, 'GET', `/api/admin/orders?page=${p}`)).status).toBe(200)
