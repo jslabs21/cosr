@@ -1151,6 +1151,13 @@ describe('관리', () => {
     for (const v of ['02-000', '0'.repeat(21), '-02-000-0000', '02--000-0000', '02 000 0000', '02-000-0000<b>', '전화', 20000000, null]) expect([v, (await put(v)).status]).toEqual([v, 400])
     for (const v of ['02-000-0000', '15000000', '050-0000-0000', '']) expect([v, (await put(v)).status, await shown()]).toEqual([v, 200, v])
   })
+  test('네이버 지도 Client ID: 최종관리자만, 영문·숫자만', async () => {
+    const put = (v: unknown, tk = admin) => t.call(tk, 'PUT', '/api/admin/settings', { NAVER_MAP_ID: v }), shown = async () => (await t.call(null, 'GET', '/api/home')).body.naver_map_id
+    expect(await shown()).toBe('')
+    expect((await put('testmapid1', staff)).status).toBe(403)
+    for (const v of ['a&callback=x', 'a b', '"><script>', '한글', 'a\n', 'a'.repeat(51), 1, null]) expect([v, (await put(v)).status]).toEqual([v, 400])
+    for (const v of ['testMapId1', '']) expect([v, (await put(v)).status, await shown()]).toEqual([v, 200, v])
+  })
   test('등급·요금·공간 등록과 조회 화면 API', async () => {
     expect((await t.call(admin, 'POST', '/api/admin/grades', { name: '창가석', sort_no: 2 })).status).toBe(200)
     expect((await t.call(admin, 'POST', '/api/admin/grades', { name: '창가석', sort_no: 2 })).status).toBe(409)

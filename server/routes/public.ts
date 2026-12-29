@@ -25,6 +25,7 @@ pub.get('/home', async (c) => {
     popups, promo, branches, max_ahead_days: MAX_AHEAD_DAYS,
     deposit_due_hours: Number(settings.DEPOSIT_DUE_HOURS), refund_limit_hours: Number(settings.REFUND_LIMIT_HOURS),
     contact_tel: settings.CONTACT_TEL ?? '', // 비어 있으면 화면에 표시하지 않는다
+    naver_map_id: settings.NAVER_MAP_ID ?? '', // 네이버 지도 Client ID. 비어 있으면 지도 없이 주소와 버튼만 보여준다
   })
 })
 

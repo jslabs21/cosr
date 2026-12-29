@@ -8,10 +8,11 @@
 | migrations/0004_day_pass_inquiries.sql | 이용권 요금 단위(하루·월), 문의 테이블, 가입 동의 일시와 약관 버전 | 실행 | 실행 |
 | migrations/0005_withdrawn_users.sql | 탈퇴 회원의 이름·이메일·휴대폰·입금자명을 5년 따로 보관하는 테이블 | 실행 | 실행 |
 | migrations/0006_contact_tel.sql | 고객 문의 전화번호 설정(빈 값) | 실행 | 실행 |
+| migrations/0007_naver_map_id.sql | 네이버 지도 Client ID 설정(빈 값) | 실행 | 실행 |
 | seed/sample_data.sql | 샘플 데이터(모두 임의 값) | 1회 실행 | **실행 금지** |
 | seed/demo_data.sql | 화면 확인용 데모 데이터(오늘 예약, 취소, 환불 등). sample_data.sql 다음에 실행. 다시 실행하면 데모 데이터만 새로 만듦 | 필요할 때마다 실행 | **실행 금지** |
 
-DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0007_*.sql`) 파일을 새로 만듭니다.
+DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0008_*.sql`) 파일을 새로 만듭니다.
 
 ## 실행
 `migrations apply`는 아직 실행하지 않은 파일만 순서대로 실행합니다. 운영 DB는 `cosr-prod-db --env production`으로 바꿉니다.
