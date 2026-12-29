@@ -41,7 +41,7 @@ customer.post('/passes', async (c) => {
   const who = await orderFor(c, b)
   const id = await createPass(c, who.id, who.staff, {
     spaceId: int(b, 'space_id', '좌석', 1), productId: int(b, 'product_id', '이용권', 1),
-    startDate: date(b, 'start_date', '시작'), depositor: text(b, 'depositor_name', '입금자명', 30),
+    startDate: date(b, 'start_date', '시작'), startHour: b.start_hour === undefined ? undefined : int(b, 'start_hour', '시작 시각', 0, 23), depositor: text(b, 'depositor_name', '입금자명', 30),
   })
   return c.json({ order_id: id }, 201)
 })

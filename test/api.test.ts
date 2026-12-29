@@ -376,6 +376,15 @@ describe('회의실 예약', () => {
       await t.call(admin, 'PUT', '/api/admin/settings', { OPEN_TIME: '00:00', CLOSE_TIME: '24:00' })
       setNow('2027-01-05 13:30:00'); expect(await start('2027-01-05')).toEqual([14, 14])
       setNow('2027-01-05 14:00:00'); expect(await start('2027-01-05')).toEqual([null, null])
+      // 시작까지 30분이 안 남으면 그다음 정시로 넘긴다. 화면을 연 뒤 시작이 바뀌었으면 새 시각을 알려 주고 다시 신청하게 한다
+      setNow('2027-01-05 10:58:00'); expect(await start('2027-01-05')).toEqual([12, 12])
+      const old = await day({ date: '2027-01-05', start_hour: 11 })
+      expect([old.status, old.body.message]).toEqual([409, '이용 시작 시각이 12:00으로 바뀌었습니다. 확인하고 다시 신청해 주세요.'])
+      expect(await order((await day({ date: '2027-01-05', start_hour: 12 })).body.order_id)).toMatchObject({ due_at: '2027-01-05 11:58:00' })
+      // 자정 직전에 내일을 신청해도 입금할 시간이 남는다
+      setNow('2027-01-05 23:58:00'); expect(await start('2027-01-06')).toEqual([1, 1])
+      setNow('2027-01-05 13:31:00'); expect((await day({ space_id: 2, date: '2027-01-05', start_hour: 14 })).body.message).toBe('오늘 1일권 신청이 끝났습니다. 다른 날짜를 선택해 주세요.')
+      setNow('2027-01-05 14:00:00')
       const late = await day({ date: '2027-01-05', start_hour: 15 })
       expect([late.status, late.body.message]).toEqual([400, '오늘 1일권 신청이 끝났습니다. 다른 날짜를 선택해 주세요.'])
     } finally { t.env.HOURLY_BOOKING = 'Y' }
@@ -694,6 +703,38 @@ describe('하루 이용권', () => {
     expect([late.status, late.body.message, (await seats('unit=DAY')).day_start]).toEqual([400, '오늘 하루 이용권 신청이 끝났습니다. 다른 날짜를 선택해 주세요.', null])
     expect((await seats('unit=DAY&start=2027-01-06')).day_start).toBe(9)
   })
+  test('시작까지 30분이 안 남으면 그다음 정시부터 시작하고, 화면에 보인 시작 시각과 다르면 거부', async () => {
+    setNow('2027-01-05 10:58:00')
+    expect((await seats('unit=DAY')).day_start).toBe(12)
+    const r = await day(a, { start_date: '2027-01-05', start_hour: 11 })
+    expect([r.status, r.body.message]).toEqual([409, '이용 시작 시각이 12:00으로 바뀌었습니다. 확인하고 다시 신청해 주세요.'])
+    const id = (await day(a, { start_date: '2027-01-05', start_hour: 12 })).body.order_id
+    expect((await order(id)).due_at).toBe('2027-01-05 11:58:00')
+    // 신청할 때 정해진 시작 시각까지는 고객이 취소할 수 있다
+    await t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`)
+    setNow('2027-01-05 11:59:00'); expect((await detail(id)).cancel).toMatchObject({ can: true, refund: false })
+    setNow('2027-01-05 12:00:00'); expect((await detail(id)).cancel.can).toBe(false)
+  })
+  test('직원 확인을 기다리는 입금이 있으면 이용 시작 시각까지 자동취소하지 않음', async () => {
+    await t.call(admin, 'PUT', '/api/admin/settings', { OPEN_TIME: '09:00', CLOSE_TIME: '24:00' })
+    setNow('2027-01-06 20:00:00'); const next = (await day(a)).body.order_id
+    setNow('2027-01-07 05:00:00') // 09시 운영 시작 전
+    await t.db.prepare(`INSERT INTO bank_devices (name, token_hash, token_tail, created_by) SELECT '시험', 'x', 'x', user_id FROM users WHERE role = 'ADMIN' LIMIT 1`).run()
+    const held = async (id: number, key: string) => t.db.prepare(`INSERT INTO bank_deposits (device_id, dedup_key, package_name, posted_at, direction, amount, depositor_name, match_status, suggest_order_id)
+      SELECT device_id, ?2, 'test', orders.created_at, 'IN', 20000, '홍길', 'SUGGEST', order_id FROM orders, bank_devices WHERE order_id = ?1`).bind(id, key).run()
+    await held(next, 'k1')
+    await cron(); expect((await order(next)).status).toBe('PENDING')
+    setNow('2027-01-07 08:59:00'); await cron(); expect((await order(next)).status).toBe('PENDING')
+    setNow('2027-01-07 09:00:00'); await cron(); expect((await order(next)).status).toBe('EXPIRED')
+    // 오늘 신청은 신청할 때 정해진 시작 시각(12시)까지. 기한은 11:35
+    setNow('2027-01-07 10:35:00'); const now1 = (await day(a)).body.order_id; await held(now1, 'k2')
+    setNow('2027-01-07 11:40:00'); await cron(); expect((await order(now1)).status).toBe('PENDING')
+    setNow('2027-01-07 12:00:00'); await cron(); expect((await order(now1)).status).toBe('EXPIRED')
+    // 확인할 입금이 없으면 기한에 바로 취소
+    const none = (await day(a)).body.order_id
+    setNow('2027-01-07 13:00:00'); await cron(); expect((await order(none)).status).toBe('EXPIRED')
+    await t.db.batch(['bank_deposits', 'bank_devices'].map((x) => t.db.prepare(`DELETE FROM ${x}`)))
+  })
   test('취소는 회의실처럼 운영 시작 24시간 전까지 전액 환불, 시작 뒤에는 불가', async () => {
     await t.call(admin, 'PUT', '/api/admin/settings', { OPEN_TIME: '09:00', CLOSE_TIME: '24:00' })
     const id = (await day(a)).body.order_id
@@ -753,11 +794,18 @@ describe('문의 접수', () => {
     await ask(); await ask({ kind: 'ETC', name: '박기타' })
     expect((await t.call(a, 'GET', '/api/admin/inquiries')).status).toBe(403)
     expect([(await list('kind=ETC')).total, (await list('q=010-1111')).total, (await list(`q=${encodeURIComponent('박기')}`)).total, (await list('status=DONE')).total]).toEqual([1, 2, 1, 0])
-    const id = (await list('kind=ETC')).list[0].inquiry_id, put = (o: object) => t.call(staff, 'PUT', `/api/admin/inquiries/${id}`, o)
+    const id = (await list('kind=ETC')).list[0].inquiry_id, put = (o: object) => t.call(staff, 'PUT', `/api/admin/inquiries/${id}`, { old_status: 'NEW', old_handled_at: null, ...o })
     expect([(await put({ status: 'X' })).status, (await put({ status: 'DONE', memo: '전화로 안내함' })).status]).toEqual([400, 200])
     expect((await list('status=DONE')).list[0]).toMatchObject({ memo: '전화로 안내함', handler: '직원', handled_at: START })
     expect((await t.call(staff, 'GET', '/api/admin/dashboard')).body.summary).toMatchObject({ inquiries: 1, inquiry_oldest: START })
     expect(await t.val(`SELECT detail FROM audit_logs WHERE action = '문의처리'`)).toBe('접수 → 완료')
+    // 두 직원이 함께 열었으면 늦게 저장한 쪽을 막는다. 메모만 연달아 고친 경우도 같다
+    const again = await put({ status: 'NEW', memo: '늦게 저장' })
+    expect([again.status, again.body.message]).toEqual([409, '다른 직원이 먼저 저장했습니다. 창을 닫고 다시 열어 확인해 주세요.'])
+    const seen = { status: 'DONE', old_status: 'DONE', old_handled_at: START }
+    setNow('2027-01-05 08:31:00')
+    expect([(await put({ ...seen, memo: '메모 1' })).status, (await put({ ...seen, memo: '메모 2' })).status, (await put({ ...seen, old_handled_at: undefined })).status]).toEqual([200, 409, 400])
+    expect((await list('status=DONE')).list[0]).toMatchObject({ status: 'DONE', memo: '메모 1' })
     setNow('2028-01-05 08:29:00'); await cron(); expect(await t.val('SELECT count(*) FROM inquiries')).toBe(2)
     setNow('2028-01-05 08:30:00'); await cron(); expect(await t.val('SELECT count(*) FROM inquiries')).toBe(0)
   })

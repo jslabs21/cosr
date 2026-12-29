@@ -15,7 +15,8 @@ const { rows, total, size, page, loading, error, load } = useList('/admin/inquir
 const o = ref<any>(null), busy = ref(false)
 async function save(status: string) {
   busy.value = true
-  if (await attempt(() => api.put(`/admin/inquiries/${o.value.inquiry_id}`, { status, memo: o.value.memo }), status === 'DONE' ? '완료로 저장했습니다.' : '저장했습니다.')) { o.value = null; await load() }
+  if (await attempt(() => api.put(`/admin/inquiries/${o.value.inquiry_id}`, { status, memo: o.value.memo, old_status: o.value.status, old_handled_at: o.value.handled_at }), status === 'DONE' ? '완료로 저장했습니다.' : '저장했습니다.')) o.value = null // 실패하면 적은 메모가 사라지지 않게 창을 그대로 둔다
+  await load()
   busy.value = false
 }
 </script>

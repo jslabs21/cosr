@@ -566,17 +566,17 @@ admin.get('/inquiries', async (c) => {
     AND (i.name LIKE ?1 ESCAPE '\\' OR i.phone LIKE ?2 ESCAPE '\\' OR i.email LIKE ?1 ESCAPE '\\' OR i.region LIKE ?1 ESCAPE '\\' OR i.title LIKE ?1 ESCAPE '\\')
     ORDER BY i.inquiry_id DESC`, like(c), likeTel(c))
 })
-/** 처리 상태와 메모. 이력에는 문의한 사람의 정보를 남기지 않는다 */
+/** 처리 상태와 메모. 화면이 읽은 상태와 처리일시(old_*)가 지금과 다르면 다른 직원이 먼저 저장한 것이라 거부한다. 이력에는 문의한 사람의 정보를 남기지 않는다 */
 admin.put('/inquiries/:id', async (c) => {
   const id = idParam(c), b = await readBody(c), db = c.env.DB
   const status = pick(b, 'status', '상태', ['NEW', 'DONE'] as const), memo = optText(b, 'memo', '메모', 1000)
-  const old = await one<{ status: string }>(db, 'SELECT status FROM inquiries WHERE inquiry_id = ?', id)
-  if (!old) throw new ApiError(404, '문의를 찾을 수 없습니다.')
+  const oldStatus = pick(b, 'old_status', '이전 상태', ['NEW', 'DONE'] as const), oldAt = b.old_handled_at === null ? null : dateTime(b, 'old_handled_at', '이전 처리')
+  if (!(await one(db, 'SELECT 1 FROM inquiries WHERE inquiry_id = ?', id))) throw new ApiError(404, '문의를 찾을 수 없습니다.')
   const KO: Record<string, string> = { NEW: '접수', DONE: '완료' }
   await runChecked(c, [
-    db.prepare('UPDATE inquiries SET status = ?, memo = ?, handled_by = ?, handled_at = ? WHERE inquiry_id = ? AND status = ?').bind(status, memo, uid(c), now(), id, old.status),
-    audit(db, uid(c), '문의처리', 'inquiries', id, old.status === status ? '메모 수정' : `${KO[old.status]} → ${KO[status]}`),
-  ])
+    db.prepare('UPDATE inquiries SET status = ?, memo = ?, handled_by = ?, handled_at = ? WHERE inquiry_id = ? AND status = ? AND handled_at IS ?').bind(status, memo, uid(c), now(), id, oldStatus, oldAt),
+    audit(db, uid(c), '문의처리', 'inquiries', id, oldStatus === status ? '메모 수정' : `${KO[oldStatus]} → ${KO[status]}`),
+  ], '다른 직원이 먼저 저장했습니다. 창을 닫고 다시 열어 확인해 주세요.')
   return c.json({ ok: true })
 })
 
