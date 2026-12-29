@@ -40,7 +40,7 @@ const grades = computed(() => {
 <template>
   <div>
     <section class="hero">
-      <img src="/img/main.webp" alt="흰색 칸막이 책상과 검은 의자가 놓인 밝은 공간, 안쪽에 유리문 개인실" />
+      <img src="/img/main-hall.webp" alt="가운데 긴 나무 테이블과 벽 쪽 칸막이 책상, 큰 창과 복합기가 있는 밝은 공간" />
       <form class="find" @submit.prevent="go">
         <h1>하루 또는 한 달, 필요한 만큼 예약하세요</h1>
         <div class="fields">
@@ -76,7 +76,7 @@ const grades = computed(() => {
 
 <style scoped>
 .hero { --over: 56px; position: relative; margin-bottom: var(--over); }
-.hero img { width: 100%; height: clamp(300px, 34vw, 460px); object-fit: cover; object-position: 50% 100%; background: var(--wait); }
+.hero img { width: 100%; height: clamp(300px, 34vw, 460px); object-fit: cover; object-position: 50% 78%; background: var(--wait); }
 .find { position: absolute; left: 50%; bottom: calc(var(--over) * -1); transform: translateX(-50%); width: min(1040px, 100% - 40px); display: grid; gap: 20px; padding: 24px; border: 1px solid var(--line); border-radius: var(--r-l); background: #fff; }
 .find h1 { font-size: clamp(24px, 3vw, 32px); }
 .fields { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; } .fields .btn { padding-inline: 24px; }
@@ -87,7 +87,7 @@ section > .row { margin-bottom: 12px; }
 .grades a { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 2.2fr) auto; gap: 8px 24px; align-items: center; padding: 16px 20px; text-decoration: none; } .grades a:hover { background: var(--hover); }
 .grades b { margin-right: 8px; font-size: 16px; } .grades a > :nth-child(2), small { font-size: 14px; } .left { color: var(--main); font-weight: 600; }
 @media (max-width: 760px) {
-  .hero { margin: 0; background: #fff; border-bottom: 1px solid var(--line); } .hero img { height: 220px; object-position: 40% 100%; }
+  .hero { margin: 0; background: #fff; border-bottom: 1px solid var(--line); } .hero img { height: 220px; object-position: 50% 85%; }
   .find { position: static; transform: none; width: 100%; padding: 20px 16px; gap: 16px; border: 0; border-radius: 0; }
   .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } .d, .fields .btn { grid-column: 1 / -1; }
   .grades a { grid-template-columns: minmax(0, 1fr) auto; padding: 16px; } .grades a > :nth-child(2) { order: 3; grid-column: 1 / -1; }
