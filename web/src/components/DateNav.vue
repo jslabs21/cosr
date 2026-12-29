@@ -16,4 +16,8 @@ const label = computed(() => `${WEEK[weekday(date.value)]}요일`)
     <button type="button" class="btn sm ic" :disabled="date >= max" aria-label="다음 날" @click="set(addDays(date, 1))"><Icon name="right" /></button>
   </div>
 </template>
-<style scoped>.nav { flex-wrap: nowrap; } input { width: auto !important; } span { white-space: nowrap; }</style>
+<style scoped>
+.nav { flex-wrap: nowrap; } input { width: auto !important; } span { white-space: nowrap; }
+@media (max-width: 400px) { .nav { gap: 4px; } input { padding-inline: 8px !important; } }
+@media (max-width: 340px) { span { display: none; } }
+</style>
