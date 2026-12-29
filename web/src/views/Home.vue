@@ -40,7 +40,7 @@ const grades = computed(() => {
 <template>
   <div>
     <section class="hero">
-      <img src="/img/lounge.webp" alt="긴 테이블과 화분, 개별 책상이 있는 공유오피스 라운지" />
+      <img src="/img/main.webp" alt="흰색 칸막이 책상과 검은 의자가 놓인 밝은 공간, 안쪽에 유리문 개인실" />
       <form class="find" @submit.prevent="go">
         <h1>회의실은 하루부터, 내 자리는 한 달부터</h1>
         <div class="fields">

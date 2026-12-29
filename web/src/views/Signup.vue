@@ -7,6 +7,7 @@ import { attempt, toast } from '../lib/ui'
 import { safeNext } from '../router'
 const auth = useAuth(), router = useRouter(), route = useRoute()
 const f = reactive({ email: '', password: '', name: '', phone: '', agree_terms: false, agree_privacy: false })
+const adult = ref(false) // 만 14세 이상 확인. 저장하지 않고 가입 조건으로만 쓴다
 const again = ref(''), busy = ref(false)
 async function submit() {
   if (f.password !== again.value) return toast('비밀번호가 서로 다릅니다.', true)
@@ -27,6 +28,7 @@ async function submit() {
       <label class="f">이름<input v-model="f.name" maxlength="50" autocomplete="name" required /></label>
       <label class="f">휴대폰 번호<input v-model="f.phone" type="tel" autocomplete="tel" required /></label>
       <div>
+        <label class="ck"><input v-model="adult" type="checkbox" required />만 14세 이상입니다 (필수)</label>
         <div class="ag"><label class="ck"><input v-model="f.agree_terms" type="checkbox" required />서비스이용약관 동의 (필수)</label><a href="/terms" target="_blank">보기</a></div>
         <div class="ag"><label class="ck"><input v-model="f.agree_privacy" type="checkbox" required />개인정보 수집·이용 동의 (필수)</label><a href="/privacy" target="_blank">보기</a></div>
         <p class="sub small">이메일, 비밀번호, 이름, 휴대폰 번호를 회원 확인과 예약 안내에 쓰고 탈퇴할 때까지 보관합니다. 동의하지 않을 수 있으며, 이 경우 가입할 수 없습니다.</p>
