@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuth } from './lib/auth'
 import { SITE_NAME } from './lib/company'
+import { mapsAsked } from './lib/navermap'
 import { attempt } from './lib/ui'
 
 type Need = 'login' | 'staff' | 'admin'
@@ -76,4 +77,6 @@ router.beforeEach(async (to) => {
   if (to.meta.need === 'admin' && !auth.isAdmin) return auth.isStaff ? '/admin' : '/'
   if (u && (to.path === '/login' || to.path === '/signup')) return safeNext(to.query.next) ?? (auth.isStaff ? '/admin' : '/')
 })
+// 네이버 지도 스크립트가 비밀번호를 입력하는 화면이나 관리 화면에 남지 않도록, 불러온 뒤 다른 화면으로 가면 페이지를 새로 연다
+router.afterEach((to, from, failure) => { if (!failure && to.path !== from.path && mapsAsked()) location.reload() })
 router.afterEach((to) => { document.title = `${to.meta.title ? `${to.meta.title} | ` : ''}${SITE_NAME}` })

@@ -3,14 +3,15 @@ import { ref } from 'vue'
 import NaverMap from '../components/NaverMap.vue'
 import SitePage from '../components/SitePage.vue'
 import Wait from '../components/Wait.vue'
-import { api } from '../lib/api'
+import { api, isApp } from '../lib/api'
 import { useLoad } from '../lib/list'
 import { attempt } from '../lib/ui'
 // 주소는 관리자가 등록한 지점 정보를 그대로 보여준다
 const list = ref<{ branch_id: number; name: string; address: string | null }[]>()
-// 네이버 지도 Client ID. 비어 있으면 지도 없이 주소와 버튼만 보여준다
+// 네이버 지도 Client ID. 비어 있으면 지도 없이 주소와 버튼만 보여준다.
+// 앱은 로그인 토큰을 localStorage에 두고 CSP도 적용되지 않으므로, 외부 스크립트인 지도를 넣지 않는다
 const mapId = ref('')
-const { error, load } = useLoad(() => api.get('/home'), (r) => { list.value = r.branches ?? []; mapId.value = r.naver_map_id ?? '' })
+const { error, load } = useLoad(() => api.get('/home'), (r) => { list.value = r.branches ?? []; mapId.value = isApp ? '' : r.naver_map_id ?? '' })
 const copy = (s: string) => attempt(() => navigator.clipboard.writeText(s), '주소를 복사했습니다.')
 const q = encodeURIComponent
 </script>

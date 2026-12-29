@@ -13,6 +13,9 @@ const WAIT = 8000
 /** 키나 등록 주소가 맞지 않으면 네이버가 스크립트를 불러온 뒤에 알려 주므로, 이미 그린 지도도 숨기게 한다 */
 export const mapBlocked = ref(false)
 let loading: Promise<Maps> | undefined
+let asked = false
+/** 지도 스크립트를 이 페이지에 넣은 적이 있는지 */
+export const mapsAsked = () => asked
 
 const within = <T>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error('시간 초과')), WAIT))])
 
@@ -26,6 +29,7 @@ export function loadMaps(id: string): Promise<Maps> {
     const s = document.createElement('script')
     s.src = `https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=${encodeURIComponent(id)}&submodules=geocoder&callback=cosrMapReady`
     s.onerror = () => { s.remove(); no(new Error('스크립트 오류')) }
+    asked = true
     document.head.append(s)
   })).catch((e) => { loading = undefined; throw e })
   return loading
