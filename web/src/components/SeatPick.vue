@@ -12,8 +12,8 @@ import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { won } from '../lib/format'
 import { attempt, toast } from '../lib/ui'
-/** 등급별 자리 고르기와 신청. 일별·월별 예약이 같이 쓴다. unit은 요금 단위(1일, 1개월), when은 이용 기간 글 */
-const p = defineProps<{ list: Seat[]; start: string; unit: string; when: string; loading: boolean }>()
+/** 등급별 자리 고르기와 신청. 일별·월별 예약이 같이 쓴다. unit은 요금 단위(1일, 1개월), when은 이용 기간 글, startHour는 화면에 보인 하루 이용권의 시작 시각 */
+const p = defineProps<{ list: Seat[]; start: string; startHour?: number | null; unit: string; when: string; loading: boolean }>()
 const emit = defineEmits<{ reload: [] }>()
 const auth = useAuth(), router = useRouter(), route = useRoute()
 const sel = ref<Seat | null>(null), depositor = ref(auth.user?.name ?? ''), busy = ref(false)
@@ -33,7 +33,7 @@ async function submit() {
   busy.value = true
   let id = 0
   const ok = await attempt(async () => {
-    id = (await api.post<{ order_id: number }>('/my/passes', { space_id: sel.value!.space_id, product_id: sel.value!.product_id, start_date: p.start, depositor_name: depositor.value })).order_id
+    id = (await api.post<{ order_id: number }>('/my/passes', { space_id: sel.value!.space_id, product_id: sel.value!.product_id, start_date: p.start, start_hour: p.startHour ?? undefined, depositor_name: depositor.value })).order_id
   })
   busy.value = false
   if (ok) await router.push(`/orders/${id}`)

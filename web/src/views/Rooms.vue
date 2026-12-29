@@ -48,7 +48,7 @@ const noRefund = computed(() => !!d.value?.limit && new Date(`${d.value.date}T${
     <p v-else-if="d.rooms" class="card sub none">NO DATA</p>
     <div v-else-if="!seats.length" class="card stack none"><p>하루 요금을 준비하고 있습니다. 지금은 월별로 예약할 수 있습니다.</p><RouterLink class="btn" to="/seats">월별 예약 보기</RouterLink></div>
     <p v-else-if="d.dayStart === null" class="warn">이 날짜는 예약이 마감되었습니다. 다른 날짜를 선택해 주세요.</p>
-    <SeatPick v-else :list="seats" :start="d.date" unit="1일" :when="`${ymd(d.date)} ${from}~24:00`" :loading="loading" @reload="load">
+    <SeatPick v-else :list="seats" :start="d.date" :start-hour="d.dayStart" unit="1일" :when="`${ymd(d.date)} ${from}~24:00`" :loading="loading" @reload="load">
       <template #note>
         <p v-if="noRefund" class="warn">이용 시작까지 {{ d.limit }}시간이 남지 않아, 입금이 확인된 뒤에는 취소해도 환불되지 않습니다.</p>
         <p v-else class="sub small">이용 시작 {{ d.limit }}시간 전까지 취소하면 전액 환불하고, 그 뒤에는 환불하지 않습니다.</p>
