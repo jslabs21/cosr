@@ -9,13 +9,14 @@ import { period, tel, won, ymd, ymdhm } from '../../lib/format'
 import { useLoad } from '../../lib/list'
 const d = ref<any>(), pick = ref(0)
 const { loading, error, load } = useLoad(() => api.get('/admin/dashboard'), (r) => { d.value = r })
-/** 지금 처리할 일. 공기계 입금내역은 확인할 것이 있을 때만 */
+/** 지금 처리할 일. 공기계 입금내역과 문의는 확인할 것이 있을 때만 */
 const todo = computed(() => {
   const s = d.value.summary, since = (at: string | null) => (at ? `가장 오래된 건 ${ymdhm(at).slice(5)}` : '처리할 건이 없습니다')
   return [
     { name: '입금 확인 요청', n: s.claimed, note: since(s.claimed_oldest), to: '/admin/deposits', go: '입금 확인' },
     ...(s.deposit_open ? [{ name: '확인할 입금내역', n: s.deposit_open, note: '신청과 자동으로 연결되지 않은 입금', to: '/admin/bank-deposits', go: '내역 보기' }] : []),
     { name: '환불 대기', n: s.refund_wait, note: since(s.refund_oldest), to: '/admin/refunds', go: '환불 처리' },
+    ...(s.inquiries ? [{ name: '새 문의', n: s.inquiries, note: since(s.inquiry_oldest), to: '/admin/inquiries', go: '문의 보기' }] : []),
   ]
 })
 </script>
@@ -37,12 +38,12 @@ const todo = computed(() => {
           <dl>
             <dt>오늘 확정 예약</dt><dd class="num">{{ d.summary.today_bookings }}건</dd>
             <dt>입금 기다리는 신청</dt><dd class="num">{{ d.summary.pending }}건</dd>
-            <dt>이용 중인 이용권</dt><dd class="num">{{ d.summary.active_passes }}건</dd>
+            <dt>이용 중인 월 이용권</dt><dd class="num">{{ d.summary.active_passes }}건</dd>
           </dl>
         </section>
       </div>
       <h2>오늘 예약</h2>
-      <DataGrid clickable :loading="loading" :rows="d.today_list" :cols="[{ key: 'period', name: '이용 시간' }, { key: 'space_name', name: '회의실' }, { key: 'user_name', name: '고객' }, { key: 'user_phone', name: '연락처' }, { key: 'status', name: '상태' }]" @pick="(r: any) => (pick = r.order_id)">
+      <DataGrid clickable :loading="loading" :rows="d.today_list" :cols="[{ key: 'period', name: '이용 시간' }, { key: 'space_name', name: '공간' }, { key: 'user_name', name: '고객' }, { key: 'user_phone', name: '연락처' }, { key: 'status', name: '상태' }]" @pick="(r: any) => (pick = r.order_id)">
         <template #period="{ row }"><span class="num">{{ period(row as any) }}</span></template>
         <template #user_phone="{ row }"><span class="num">{{ tel(row.user_phone) }}</span></template>
         <template #status="{ row }"><State :o="row as any" /></template>

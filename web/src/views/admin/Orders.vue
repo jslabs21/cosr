@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import AdminOrder from '../../components/AdminOrder.vue'
 import DataGrid from '../../components/DataGrid.vue'
 import Filter from '../../components/Filter.vue'
@@ -20,10 +20,20 @@ const pick = ref(0)
 
 // 직원이 고객 대신 예약
 const add = ref(false), rooms = ref<any[]>([]), user = ref<any>(null)
-const n = reactive({ space_id: 0, date: todayKst(), start_hour: 9, hours: 1, price_type: 'HOUR', depositor_name: '' })
-async function openAdd() {
-  if (await attempt(async () => { rooms.value = (await api.get('/rooms')).list })) { n.space_id = rooms.value[0]?.space_id ?? 0; user.value = null; n.depositor_name = ''; add.value = true }
+const n = reactive({ space_id: 0, date: todayKst(), start_hour: 9, hours: 1, price_type: 'DAY', depositor_name: '' })
+/** 고른 날의 회의실별 빈 시간. 날짜를 빨리 바꾸면 마지막 날짜의 답만 쓴다 */
+async function loadRooms() {
+  const date = n.date
+  return attempt(async () => { const { list } = await api.get('/rooms', { date }); if (date === n.date) rooms.value = list })
 }
+async function openAdd() {
+  Object.assign(n, { date: todayKst(), price_type: 'DAY', depositor_name: '' })
+  if (await loadRooms()) { n.space_id = rooms.value[0]?.space_id ?? 0; user.value = null; add.value = true; first() }
+}
+const room = computed(() => rooms.value.find((r) => r.space_id === n.space_id))
+/** 시작 시각을 그날 1일권이 시작되는 시각이나 가장 빠른 빈 시간으로 맞춘다. 직원이 다시 바꿀 수 있다 */
+const first = () => { n.start_hour = (n.price_type === 'DAY' ? room.value?.day_start : null) ?? room.value?.free[0] ?? n.start_hour }
+watch(() => n.date, async (d) => { if (add.value && d && await loadRooms()) first() })
 async function save() {
   if (!user.value) return toast('고객을 선택해 주세요.', true)
   let id = 0
@@ -56,13 +66,14 @@ async function save() {
       <form class="stack" @submit.prevent="save">
         <UserPick v-model="user" />
         <div class="cols">
-          <label class="f">회의실<select v-model.number="n.space_id"><option v-for="r in rooms" :key="r.space_id" :value="r.space_id">{{ r.name }}</option></select></label>
-          <label class="f">상품<select v-model="n.price_type"><option value="HOUR">시간제</option><option value="DAY">1일권(자정까지)</option></select></label>
+          <label class="f">회의실<select v-model.number="n.space_id" @change="first"><option v-for="r in rooms" :key="r.space_id" :value="r.space_id">{{ r.name }}</option></select></label>
+          <label class="f">상품<select v-model="n.price_type" @change="first"><option value="DAY">1일권(자정까지)</option><option value="HOUR">시간제(직원만)</option></select></label>
           <label class="f">날짜<input v-model="n.date" type="date" :min="todayKst()" required /></label>
           <label class="f">시작<select v-model.number="n.start_hour"><option v-for="h in 24" :key="h" :value="h - 1">{{ String(h - 1).padStart(2, '0') }}:00</option></select></label>
           <label v-if="n.price_type === 'HOUR'" class="f">시간<input v-model.number="n.hours" type="number" min="1" max="24" required /></label>
           <label class="f">입금자명<input v-model="n.depositor_name" maxlength="30" :placeholder="user?.name" /></label>
         </div>
+        <p v-if="room && !room.free.length" class="warn">이 날은 비어 있는 시간이 없습니다. 다른 날짜나 회의실을 골라 주세요.</p>
         <button class="btn main wide">예약 등록</button>
       </form>
     </Modal>

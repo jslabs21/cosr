@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import AdminOrder from '../../components/AdminOrder.vue'
+import DataGrid from '../../components/DataGrid.vue'
 import Icon from '../../components/Icon.vue'
+import State from '../../components/State.vue'
 import Wait from '../../components/Wait.vue'
 import { api } from '../../lib/api'
-import { addDays, todayKst, WEEK, weekday, ymd } from '../../lib/format'
+import { addDays, tel, todayKst, WEEK, weekday, ymd } from '../../lib/format'
 import { useLoad } from '../../lib/list'
-// 월 달력 + 선택한 날의 회의실별 시간표
+// 월 달력 + 선택한 날의 회의실별 시간표와 하루 이용권
 const today = todayKst()
 const month = ref(today.slice(0, 7)), day = ref(today), pick = ref(0)
-const data = ref<{ bookings: any[]; closures: any[] }>({ bookings: [], closures: [] })
+const data = ref<{ bookings: any[]; day_passes: any[]; closures: any[] }>({ bookings: [], day_passes: [], closures: [] })
 const rooms = ref<any[]>([])
 const days = computed(() => { const first = `${month.value}-01`, s = addDays(first, -weekday(first)); return Array.from({ length: 42 }, (_, i) => addDays(s, i)) })
 const { error, load } = useLoad(async () => {
@@ -24,6 +26,9 @@ function move(n: number) {
   day.value = today.startsWith(month.value) ? today : `${month.value}-01`
 }
 const byDay = (d: string) => data.value.bookings.filter((b) => b.start_at.startsWith(d))
+const seats = (d: string) => data.value.day_passes.filter((p) => p.start_at === d)
+/** 그날의 회의실 예약과 하루 이용권 수 */
+const count = (d: string) => byDay(d).length + seats(d).length
 const closedOn = (d: string) => data.value.closures.some((c) => c.start_at < `${addDays(d, 1)} 00:00:00` && c.end_at > `${d} 00:00:00`)
 /** 그날의 시각을 0~100% 위치로 */
 const pos = (at: string) => (at.slice(0, 10) < day.value ? 0 : at.slice(0, 10) > day.value ? 100 : ((+at.slice(11, 13) + +at.slice(14, 16) / 60) / 24) * 100)
@@ -39,13 +44,13 @@ const hm = (b: any) => `${b.start_at.slice(11, 16)}~${b.end_at.slice(11, 16) ===
     <template v-else>
     <div class="cal">
       <b v-for="w in WEEK" :key="w">{{ w }}</b>
-      <button v-for="d in days" :key="d" :class="{ out: !d.startsWith(month), on: d === day, today: d === today }" :aria-label="`${d} 예약 ${byDay(d).length}건`" @click="day = d">
+      <button v-for="d in days" :key="d" :class="{ out: !d.startsWith(month), on: d === day, today: d === today }" :aria-label="`${d} 예약 ${count(d)}건`" @click="day = d">
         <span class="num">{{ +d.slice(8) }}</span>
         <i v-if="closedOn(d)" class="closed">휴무</i>
-        <em v-if="byDay(d).length">예약 {{ byDay(d).length }}</em>
+        <em v-if="count(d)">예약 {{ count(d) }}</em>
       </button>
     </div>
-    <h2>{{ ymd(day) }}</h2>
+    <h2>{{ ymd(day) }} 회의실</h2>
     <div class="scroll"><div class="tl">
       <div class="tr head"><span /><div><small v-for="h in 12" :key="h" class="num" :style="{ left: `${((h - 1) / 12) * 100}%` }">{{ (h - 1) * 2 }}시</small></div></div>
       <div v-for="r in rooms" :key="r.space_id" class="tr"><span>{{ r.name }}</span>
@@ -56,6 +61,11 @@ const hm = (b: any) => `${b.start_at.slice(11, 16)}~${b.end_at.slice(11, 16) ===
       <p v-if="!rooms.length" class="sub none">NO DATA</p>
     </div></div>
     <p class="sub small">진한 색은 확정, 점선은 입금 확인 전입니다.</p>
+    <h2>{{ ymd(day) }} 좌석·개인실 하루 이용권</h2>
+    <DataGrid clickable :rows="seats(day)" :cols="[{ key: 'space_name', name: '자리' }, { key: 'user_name', name: '고객' }, { key: 'user_phone', name: '연락처' }, { key: 'status', name: '상태' }]" @pick="(r: any) => (pick = r.order_id)">
+      <template #user_phone="{ row }"><span class="num">{{ tel(row.user_phone) }}</span></template>
+      <template #status="{ row }"><State :o="row as any" /></template>
+    </DataGrid>
     </template>
     <AdminOrder v-if="pick" :id="pick" @close="pick = 0" @changed="load" />
   </div>

@@ -14,7 +14,7 @@ async function save() { const b = f.value; if (await attempt(() => (b.promo_id ?
 <template>
   <div class="page">
     <div class="row between"><h1>할인 관리</h1><button class="btn main" @click="f = { name: '오픈기념', discount_rate: 20, start_date: day, end_date: '', use_yn: 'Y' }">할인 등록</button></div>
-    <p class="sub">신청일이 기간 안이면 회의실 시간제·1일권과 월 이용권 모두에 적용됩니다. 이미 신청한 금액은 바뀌지 않습니다.</p>
+    <p class="sub">신청일이 기간 안이면 회의실과 좌석·개인실 요금 모두에 적용됩니다. 이미 신청한 금액은 바뀌지 않습니다.</p>
     <DataGrid clickable :rows="rows" :loading="loading" :error="error" @retry="load" :cols="[{ key: 'state', name: '상태' }, { key: 'name', name: '할인명' }, { key: 'discount_rate', name: '할인율', align: 'right' }, { key: 'start_date', name: '시작일' }, { key: 'end_date', name: '종료일' }]" @pick="(r) => (f = { ...r })">
       <template #state="{ row }"><span class="badge" :class="state(row)[1]">{{ state(row)[0] }}</span></template>
       <template #discount_rate="{ row }">{{ row.discount_rate }}%</template>

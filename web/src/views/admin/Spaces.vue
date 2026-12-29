@@ -39,7 +39,7 @@ async function save() {
     <div class="row between"><h1>공간 관리</h1><button v-if="auth.isAdmin" class="btn main" @click="add">공간 등록</button></div>
     <p v-if="!auth.isAdmin" class="sub">수정은 최종관리자만 할 수 있습니다.</p>
     <Filter clear :count="Object.entries(q).filter(([k, v]) => k !== 'name' && v !== '').length" @search="search" @clear="clear">
-      <label class="f">종류<select v-model="q.space_type" @change="search"><option value="">전체</option><option value="ROOM">회의실</option><option value="SEAT">월 이용권</option></select></label>
+      <label class="f">종류<select v-model="q.space_type" @change="search"><option value="">전체</option><option value="ROOM">회의실</option><option value="SEAT">좌석·개인실</option></select></label>
       <label class="f">정원(명 이상)<input v-model.number="q.capacity" type="number" min="1" /></label>
       <label class="f">1시간 요금(원 이하)<input v-model.number="q.hourly_price" type="number" min="0" /></label>
       <label class="f">1일권 요금(원 이하)<input v-model.number="q.day_price" type="number" min="0" /></label>
@@ -49,7 +49,7 @@ async function save() {
       <template #main><label class="f">이름<input v-model="q.name" maxlength="50" /></label></template>
     </Filter>
     <DataGrid :clickable="auth.isAdmin" :loading="loading" :error="error" :rows="error ? [] : rows" @retry="load" :cols="[{ key: 'space_type', name: '종류' }, { key: 'name', name: '이름' }, { key: 'capacity', name: '정원', align: 'right' }, { key: 'hourly_price', name: '1시간', align: 'right' }, { key: 'day_price', name: '1일권', align: 'right' }, { key: 'grade_name', name: '좌석 등급' }, { key: 'image_path', name: '사진' }, { key: 'sort_no', name: '순서', align: 'right' }, { key: 'use_yn', name: '사용' }]" @pick="edit">
-      <template #space_type="{ row }">{{ row.space_type === 'ROOM' ? '회의실' : '월 이용권' }}</template>
+      <template #space_type="{ row }">{{ row.space_type === 'ROOM' ? '회의실' : '좌석·개인실' }}</template>
       <template #hourly_price="{ row }">{{ won(row.hourly_price) }}</template>
       <template #day_price="{ row }">{{ won(row.day_price) }}</template>
       <template #image_path="{ row }">{{ row.image_path ? '있음' : '-' }}</template>
@@ -59,13 +59,13 @@ async function save() {
     <Modal v-if="f" :title="f.space_id ? '공간 수정' : '공간 등록'" @close="f = null">
       <form class="stack" @submit.prevent="save">
         <div class="cols">
-          <label class="f">종류<select v-model="f.space_type" :disabled="!!f.space_id"><option value="ROOM">회의실</option><option value="SEAT">월 이용권(좌석·개인실)</option></select></label>
+          <label class="f">종류<select v-model="f.space_type" :disabled="!!f.space_id"><option value="ROOM">회의실</option><option value="SEAT">좌석·개인실</option></select></label>
           <label class="f">지점<select v-model.number="f.branch_id"><option v-for="b in d.branches" :key="b.branch_id" :value="b.branch_id">{{ b.name }}</option></select></label>
           <label class="f">이름<input v-model="f.name" maxlength="50" required /></label>
           <label class="f">정원<input v-model.number="f.capacity" type="number" min="1" required /></label>
           <template v-if="f.space_type === 'ROOM'">
-            <label class="f">1시간 요금(원)<input v-model.number="f.hourly_price" type="number" min="1" required /></label>
-            <label class="f">1일권 요금(원)<input v-model.number="f.day_price" type="number" min="1" placeholder="비우면 판매 안 함" /></label>
+            <label class="f">1시간 요금(원)<small>직원의 대리 예약에만 씁니다</small><input v-model.number="f.hourly_price" type="number" min="1" required /></label>
+            <label class="f">1일권 요금(원)<small>비우면 고객이 예약할 수 없습니다</small><input v-model.number="f.day_price" type="number" min="1" /></label>
           </template>
           <label v-else class="f">좌석 등급<select v-model.number="f.grade_id" required><option v-for="g in d.grades" :key="g.grade_id" :value="g.grade_id">{{ g.name }}</option></select></label>
           <label class="f">순서<input v-model.number="f.sort_no" type="number" min="0" required /></label>
