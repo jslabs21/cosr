@@ -74,14 +74,8 @@ dl.kv dd { margin: 0; font-weight: 500; }
 .tabs button { min-height: 44px; border: 0; background: none; padding: 8px 16px; white-space: nowrap; color: var(--sub); font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; }
 .tabs button.on { color: var(--ink); border-color: var(--main); }
 
-/* 누르면 바로 그 시간으로 예약하는 버튼 (첫 화면, 회의실 목록) */
-.slot { display: inline-grid; place-items: center; min-width: 64px; min-height: var(--tap); padding: 0 8px; border: 1px solid var(--field); border-radius: var(--r); background: #fff; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; text-decoration: none; }
-.slot:hover { border-color: var(--main); background: var(--soft); }
-.slot.etc { border-color: transparent; background: none; color: var(--main); }
-.slot.etc:hover { text-decoration: underline; text-underline-offset: 4px; }
-
 @media (max-width: 760px) { .page { padding-inline: 16px; } .card { padding: 16px; } }
-@media (prefers-reduced-motion: no-preference) { .btn, .slot, .tabs button { transition: background .15s, border-color .15s; } }
+@media (prefers-reduced-motion: no-preference) { .btn, .tabs button { transition: background .15s, border-color .15s; } }
 /* 새로 조회하는 동안 누를 수 없는 부분. 금방 끝나면 깜빡이지 않게 조금 뒤에 흐려진다 */
 @keyframes dim { to { opacity: .5; } }
 [inert] { animation: dim .15s .2s forwards; }

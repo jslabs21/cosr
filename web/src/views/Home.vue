@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import PopupLayer, { type Popup } from '../components/PopupLayer.vue'
 import Price, { type PriceInfo } from '../components/Price.vue'
 import PromoLine from '../components/PromoLine.vue'
-import RoomFind, { type Find } from '../components/RoomFind.vue'
+import RoomFind from '../components/RoomFind.vue'
 import RoomRows, { type Room } from '../components/RoomRows.vue'
 import Wait from '../components/Wait.vue'
 import { api } from '../lib/api'
@@ -17,13 +17,13 @@ const home = ref<{ popups: Popup[]; promo: { name: string; end_date: string | nu
 const rooms = ref<{ date: string; list: Room[] }>(), seats = ref<Seat[]>([])
 const { error, load } = useLoad(async () => {
   const [h, r, s] = await Promise.all([api.get('/home'), api.get('/rooms', { date: today }), api.get('/seats')])
-  // 밤늦게는 오늘 남은 시간이 없으므로 내일을 보여준다
-  const open = r.list.some((x: Room) => x.free.length) ? r : await api.get('/rooms', { date: addDays(today, 1) })
+  // 오후에는 오늘 1일권이 끝나므로 내일을 보여준다
+  const open = r.list.some((x: Room) => x.day_start !== null) ? r : await api.get('/rooms', { date: addDays(today, 1) })
   return { h, r: open, s }
-}, ({ h, r, s }) => { home.value = h; rooms.value = r; seats.value = s.list; if (date.value === today) date.value = r.date })
+}, ({ h, r, s }) => { home.value = h; rooms.value = { ...r, list: r.list.filter((x: Room) => x.day) }; seats.value = s.list; if (date.value === today) date.value = r.date })
 
-const date = ref(today), find = ref<Find>({ from: '', people: '' })
-const go = () => router.push({ path: '/rooms', query: { date: date.value, ...(find.value.from === '' ? {} : { from: find.value.from }), ...(find.value.people === '' ? {} : { people: find.value.people }) } })
+const date = ref(today), people = ref<number | ''>('')
+const go = () => router.push({ path: '/rooms', query: { date: date.value, ...(people.value === '' ? {} : { people: people.value }) } })
 
 /** 등급별 가장 싼 요금과 남은 자리 */
 const grades = computed(() => {
@@ -42,10 +42,10 @@ const grades = computed(() => {
     <section class="hero">
       <img src="/img/lounge.webp" alt="긴 테이블과 화분, 개별 책상이 있는 공유오피스 라운지" />
       <form class="find" @submit.prevent="go">
-        <h1>회의실은 1시간부터, 내 자리는 한 달부터</h1>
+        <h1>회의실은 하루부터, 내 자리는 한 달부터</h1>
         <div class="fields">
           <label class="f d">이용일<input v-model="date" type="date" :min="today" :max="addDays(today, MAX_AHEAD)" required /></label>
-          <RoomFind v-model="find" />
+          <RoomFind v-model="people" />
           <button class="btn main">빈 회의실 보기</button>
         </div>
       </form>
@@ -56,7 +56,7 @@ const grades = computed(() => {
       <template v-else>
         <section v-if="rooms.list.length">
           <div class="row between"><h2>{{ rooms.date === today ? '오늘' : '내일' }} 비어 있는 회의실</h2><span class="sub num">{{ ymd(rooms.date) }}</span></div>
-          <RoomRows :rooms="rooms.list" :date="rooms.date" :max="6" />
+          <RoomRows :rooms="rooms.list" :date="rooms.date" />
         </section>
         <section v-if="grades.length">
           <div class="row between"><h2>월 이용권</h2><RouterLink class="more-link" to="/seats">자리 고르기</RouterLink></div>
@@ -79,7 +79,7 @@ const grades = computed(() => {
 .hero img { width: 100%; height: clamp(300px, 34vw, 460px); object-fit: cover; background: var(--wait); }
 .find { position: absolute; left: 50%; bottom: calc(var(--over) * -1); transform: translateX(-50%); width: min(1040px, 100% - 40px); display: grid; gap: 20px; padding: 24px; border: 1px solid var(--line); border-radius: var(--r-l); background: #fff; }
 .find h1 { font-size: clamp(24px, 3vw, 32px); }
-.fields { display: grid; grid-template-columns: 1.2fr 1fr 1fr auto; gap: 12px; align-items: end; } .fields .btn { padding-inline: 24px; }
+.fields { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; } .fields .btn { padding-inline: 24px; }
 section > .row { margin-bottom: 12px; }
 .page { gap: 24px; }
 .grades { margin: 0; padding: 0; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; }

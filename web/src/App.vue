@@ -1,22 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import ConsultBox from './components/ConsultBox.vue'
 import Icon from './components/Icon.vue'
 import Modal from './components/Modal.vue'
+import SiteFooter from './components/SiteFooter.vue'
 import { useAuth } from './lib/auth'
+import { SITE_NAME } from './lib/company'
 import { ADMIN_MENU } from './lib/menu'
+import { inGroup, MY_MENU, SITE_MENU } from './lib/site'
 import { attempt, ui } from './lib/ui'
 
 const auth = useAuth(), route = useRoute(), router = useRouter()
-const open = ref(false)
-const adminMode = computed(() => auth.isStaff && auth.user?.must_change_pw === 'N')
-watch(() => route.fullPath, () => { open.value = false; if (auth.user?.must_change_pw === 'N') void auth.refreshUnread() })
+const open = ref(false), drop = ref('') // 휴대폰 메뉴가 열렸는지, 펼친 메인 메뉴 이름
+const staff = computed(() => auth.isStaff && auth.user?.must_change_pw === 'N')
+/** 직원도 고객 사이트 화면에서는 고객이 보는 모양 그대로 본다 */
+const adminMode = computed(() => staff.value && !route.meta.site)
+/** 예약 상담 상자는 고객 사이트에만. 신청서를 쓰는 회의실 예약 화면에서는 띄우지 않는다 */
+const consult = computed(() => !!route.meta.site && !route.path.startsWith('/rooms/') && !['/terms', '/privacy'].includes(route.path)), docked = ref(false)
+watch(() => route.fullPath, () => { open.value = false; drop.value = ''; if (auth.user?.must_change_pw === 'N') void auth.refreshUnread() })
 
-const customerMenu = computed(() => [
-  { to: '/rooms', name: '회의실' }, { to: '/seats', name: '월 이용권' },
-  ...(auth.user ? [{ to: '/my/bookings', name: '내 예약' }, { to: '/my/passes', name: '내 이용권' }, { to: '/notices', name: '공지' }] : []),
-])
-const adminMenu = computed(() => ADMIN_MENU.filter((g) => !g.admin || auth.isAdmin))
+const siteMenu = computed(() => (auth.user && !auth.isStaff ? [...SITE_MENU, MY_MENU] : SITE_MENU))
+const sideMenu = computed(() => (adminMode.value ? ADMIN_MENU.filter((g) => !g.admin || auth.isAdmin) : siteMenu.value))
 // 알림 문구를 popover로 띄워야 열려 있는 창(dialog) 위에 보인다
 const toastEl = ref<HTMLElement>()
 watch(() => ui.toast, (t) => { toastEl.value?.hidePopover(); if (t) toastEl.value?.showPopover() }, { flush: 'post' })
@@ -29,12 +34,17 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
 <template>
   <div :class="{ admin: adminMode }" :style="{ '--top': `${topH}px` }">
     <header ref="topEl" class="top">
-      <button v-if="adminMode" class="burger" :aria-expanded="open" @click="open = !open"><Icon :name="open ? 'close' : 'menu'" />메뉴</button>
-      <RouterLink class="brand" :to="adminMode ? '/admin' : '/'">공유오피스</RouterLink>
+      <button class="burger" :aria-expanded="open" @click="open = !open"><Icon :name="open ? 'close' : 'menu'" />메뉴</button>
+      <RouterLink class="brand" :to="adminMode ? '/admin' : '/'">{{ SITE_NAME }}</RouterLink>
       <nav v-if="!adminMode" class="cm" aria-label="주 메뉴">
-        <RouterLink v-for="m in customerMenu" :key="m.to" :to="m.to">{{ m.name }}</RouterLink>
+        <div v-for="g in siteMenu" :key="g.group" @mouseenter="drop = g.group" @mouseleave="drop = ''" @focusin="drop = g.group" @focusout="drop = ''" @keydown.esc="drop = ''">
+          <RouterLink :to="g.items[0][0]" :class="{ here: inGroup(g, route.path) }">{{ g.group }}</RouterLink>
+          <ul v-show="drop === g.group"><li v-for="[to, name] in g.items" :key="to"><RouterLink :to="to">{{ name }}</RouterLink></li></ul>
+        </div>
       </nav>
       <div class="acct">
+        <RouterLink v-if="adminMode" to="/" class="own">고객 사이트</RouterLink>
+        <RouterLink v-else-if="staff" to="/admin">관리 화면</RouterLink>
         <template v-if="auth.user">
           <RouterLink to="/notifications">알림<b v-if="auth.unread" class="n">{{ auth.unread > 99 ? '99+' : auth.unread }}</b></RouterLink>
           <RouterLink to="/me" class="own">{{ auth.user.name }}</RouterLink>
@@ -44,19 +54,20 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
       </div>
     </header>
 
-    <aside v-if="adminMode" :class="{ open }">
-      <nav aria-label="관리 메뉴">
-        <template v-for="g in adminMenu" :key="g.group">
+    <aside :class="{ open, cust: !adminMode }">
+      <nav :aria-label="adminMode ? '관리 메뉴' : '전체 메뉴'">
+        <template v-for="g in sideMenu" :key="g.group">
           <p>{{ g.group }}</p>
           <RouterLink v-for="[to, name] in g.items" :key="to" :to="to">{{ name }}</RouterLink>
         </template>
         <!-- 휴대폰에서는 상단을 한 줄로 두려고 이름과 로그아웃을 메뉴 안에 둔다 -->
-        <div class="mine"><p>{{ auth.user?.name }}</p><RouterLink to="/me">내 정보</RouterLink><button @click="logout">로그아웃</button></div>
+        <div v-if="auth.user" class="mine"><p>{{ auth.user.name }}</p><RouterLink v-if="adminMode" to="/">고객 사이트</RouterLink><RouterLink to="/me">내 정보</RouterLink><button @click="logout">로그아웃</button></div>
       </nav>
     </aside>
-    <div v-if="adminMode && open" class="shade" @click="open = false" />
+    <div v-if="open" class="shade" @click="open = false" />
 
-    <main><RouterView :key="route.path" /></main>
+    <main :class="{ docked, consult }"><RouterView :key="route.path" /><ConsultBox v-if="consult" v-model:docked="docked" /></main>
+    <SiteFooter v-if="!adminMode" />
 
     <Modal v-if="ui.ask" :title="ui.ask.title" small @close="ui.ask.done(false)">
       <p v-if="ui.ask.text" class="pre">{{ ui.ask.text }}</p>
@@ -72,20 +83,24 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
 <style scoped>
 .top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 24px; min-height: 60px; padding: env(safe-area-inset-top) 20px 0; background: var(--ink); color: #fff; }
 .top a, .top button { display: inline-flex; align-items: center; min-height: 44px; color: #d5dad6; text-decoration: none; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
-.top a:hover, .top button:hover, .top a.router-link-active { color: #fff; }
+.top a:hover, .top button:hover, .top a.router-link-active, .top a.here { color: #fff; }
 .top .brand { color: #fff; font-weight: 700; font-size: 18px; letter-spacing: -.02em; }
-.cm { display: flex; gap: 20px; }
-.cm .router-link-active { font-weight: 600; box-shadow: inset 0 -2px var(--lime); }
+.cm { display: flex; align-self: stretch; }
+.cm > div { position: relative; display: flex; }
+.cm > div > a { min-height: 60px; padding: 0 16px; font-weight: 600; } .cm > div > a.here { box-shadow: inset 0 -3px var(--lime); }
+.cm ul { position: absolute; top: 100%; left: 0; min-width: 160px; margin: 0; padding: 8px; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 0 0 var(--r) var(--r); }
+.top .cm ul a { display: flex; padding: 0 12px; border-radius: var(--r-s); color: var(--ink); } .top .cm ul a:hover { background: var(--bg); } .top .cm ul a.router-link-exact-active { color: var(--main); font-weight: 700; }
 .acct { margin-left: auto; display: flex; gap: 16px; font-size: 14px; }
 .n { margin-left: 4px; padding: 0 6px; border-radius: 10px; background: var(--lime); color: var(--ink); font-size: 12px; }
 .top .burger { display: none; }
 aside { position: fixed; z-index: 15; top: var(--top); bottom: 0; left: 0; width: 200px; padding: 4px 8px calc(8px + env(safe-area-inset-bottom)); overflow-y: auto; background: #fff; border-right: 1px solid var(--line); }
 aside p { padding: 6px 12px 0; font-size: 13px; color: var(--sub); }
 aside a, .mine button { display: flex; align-items: center; width: 100%; min-height: var(--tap); padding: 0 12px; border: 0; border-radius: var(--r); background: none; text-decoration: none; font-weight: 500; cursor: pointer; }
-.mine { display: none; }
+.mine, aside.cust { display: none; }
 aside a:hover, .mine button:hover { background: var(--bg); }
 aside a.router-link-exact-active { background: var(--soft); color: var(--main-d); font-weight: 700; }
 .admin main { margin-left: 200px; }
+main { position: relative; min-height: calc(100dvh - var(--top)); } main.docked { padding-right: 288px; } main.consult:not(.docked) { padding-bottom: 56px; }
 .admin main :deep(.page:not(.narrow)) { width: min(1280px, 100%); }
 .shade { display: none; }
 .toast { inset: auto; margin: 0; border: 0; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); max-width: min(480px, calc(100vw - 32px)); padding: 12px 16px; border-radius: var(--r); background: var(--ink); color: #fff; transform: translateX(-50%); pointer-events: none; }
@@ -95,13 +110,12 @@ aside a.router-link-exact-active { background: var(--soft); color: var(--main-d)
   .admin main { margin-left: 0; }
 }
 @media (max-width: 760px) {
-  .top { flex-wrap: wrap; gap: 0 12px; min-height: 52px; padding-inline: 16px; }
-  .cm { order: 3; width: calc(100% + 32px); margin: 0 -16px; padding: 0 16px; gap: 20px; overflow-x: auto; border-top: 1px solid #3a423d; }
-  .admin .own { display: none; } .mine { display: block; margin-top: 8px; border-top: 1px solid var(--line); }
+  .top { gap: 0 12px; min-height: 52px; padding-inline: 16px; }
+  .cm, .own { display: none !important; } .mine { display: block; margin-top: 8px; border-top: 1px solid var(--line); }
   .acct { gap: 12px; }
   .top .burger { display: inline-flex; gap: 8px; margin-left: -8px; padding: 0 8px; color: #fff; }
   aside { display: none; }
-  aside.open { display: block; width: 240px; }
+  aside.open { display: block; width: 260px; }
   .shade { display: block; position: fixed; inset: var(--top) 0 0; z-index: 14; background: rgb(0 0 0 / .4); }
   .admin main { margin-left: 0; }
 }
