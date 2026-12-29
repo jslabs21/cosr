@@ -7,7 +7,7 @@ export function useTel() {
   if (!asked) {
     asked = true
     // 전화번호가 없어도 화면은 쓸 수 있으므로 실패를 알리지 않고, 다음 화면에서 다시 조회한다
-    api.get<{ contact_phone?: string }>('/home').then((r) => { tel.value = r.contact_phone ?? '' }, () => { asked = false })
+    api.get<{ contact_tel?: string }>('/home').then((r) => { tel.value = r.contact_tel ?? '' }, () => { asked = false })
   }
   return tel
 }
