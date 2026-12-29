@@ -88,7 +88,7 @@ UPDATE demo_plan SET
   created_at = datetime('now', '+9 hours', c || ' days', '-' || (400 - n) || ' minutes');
 UPDATE demo_plan SET
   res_id = CASE WHEN kind = 'B' THEN (SELECT COALESCE(max(booking_id), 0) FROM bookings) ELSE (SELECT COALESCE(max(pass_id), 0) FROM passes) END + n,
-  product_id = CASE WHEN kind = 'P' THEN (SELECT product_id FROM pass_products p WHERE p.months = 1 AND p.use_yn = 'Y' AND p.grade_id = (SELECT grade_id FROM spaces s WHERE s.space_id = demo_plan.space_id)) END,
+  product_id = CASE WHEN kind = 'P' THEN (SELECT product_id FROM pass_products p WHERE p.unit = 'MONTH' AND p.months = 1 AND p.use_yn = 'Y' AND p.grade_id = (SELECT grade_id FROM spaces s WHERE s.space_id = demo_plan.space_id)) END,
   -- 다음 달에 같은 날이 없으면 말일까지
   end_at = CASE WHEN kind = 'B' THEN datetime(start_at, len || ' hours')
     WHEN strftime('%d', start_at, '+1 month') <> strftime('%d', start_at) THEN date(start_at, '+1 month', 'start of month', '-1 day') ELSE date(start_at, '+1 month', '-1 day') END,

@@ -5,7 +5,7 @@ import { decryptAccount, encryptAccount, hashPassword, maskAccount, maskSaved, s
 import { abortIfNone, all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { attachSuggested } from '../lib/deposits.ts'
 import { filters, like, likeTel, paged } from '../lib/list.ts'
-import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, ORDER_SQL, refundable, refundStmts, type OrderRow } from '../lib/orders.ts'
+import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, isShort, ORDER_SQL, refundable, refundStmts, useStart, type OrderRow } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
 import { date, dateTime, idParam, int, loginId, optText, password, phone, pick, readBody, text, yn, type Body } from '../lib/validate.ts'
 import { bankAdmin } from './bankadmin.ts'
@@ -23,14 +23,17 @@ admin.get('/dashboard', async (c) => {
   const db = c.env.DB, day = today(), month = day.slice(0, 7)
   const [sum, todayList] = await Promise.all([
     one(db, `SELECT
-      (SELECT count(*) FROM bookings WHERE status = 'CONFIRMED' AND start_at >= ?1 AND start_at < ?2) AS today_bookings,
+      (SELECT count(*) FROM bookings WHERE status = 'CONFIRMED' AND start_at >= ?1 AND start_at < ?2)
+        + (SELECT count(*) FROM passes p JOIN pass_products x ON x.product_id = p.product_id WHERE x.unit = 'DAY' AND p.status = 'ACTIVE' AND p.start_date = ?3) AS today_bookings,
       (SELECT count(*) FROM orders WHERE status = 'CLAIMED') AS claimed,
       (SELECT min(claimed_at) FROM orders WHERE status = 'CLAIMED') AS claimed_oldest,
       (SELECT count(*) FROM orders WHERE status = 'PENDING') AS pending,
       (SELECT count(*) FROM refunds WHERE status = 'WAIT') AS refund_wait,
       (SELECT min(created_at) FROM refunds WHERE status = 'WAIT') AS refund_oldest,
       (SELECT count(*) FROM bank_deposits WHERE match_status IN ('SUGGEST','UNMATCHED')) AS deposit_open,
-      (SELECT count(*) FROM passes WHERE status = 'ACTIVE' AND start_date <= ?3 AND end_date >= ?3) AS active_passes,
+      (SELECT count(*) FROM passes p JOIN pass_products x ON x.product_id = p.product_id WHERE x.unit = 'MONTH' AND p.status = 'ACTIVE' AND p.start_date <= ?3 AND p.end_date >= ?3) AS active_passes,
+      (SELECT count(*) FROM inquiries WHERE status = 'NEW') AS inquiries,
+      (SELECT min(created_at) FROM inquiries WHERE status = 'NEW') AS inquiry_oldest,
       -- 취소된 뒤 연결한 입금은 신청 금액과 다를 수 있어 실제 입금액으로 센다. 확정된 예약은 나눠 낸 경우가 있어 신청 금액으로 센다
       (SELECT COALESCE(sum(CASE WHEN COALESCE(b.cancelled_at, p.cancelled_at) <= o.confirmed_at THEN COALESCE(d.amount, o.amount) ELSE o.amount END), 0)
          FROM orders o LEFT JOIN bookings b ON b.order_id = o.order_id LEFT JOIN passes p ON p.order_id = o.order_id LEFT JOIN bank_deposits d ON d.order_id = o.order_id
@@ -38,7 +41,9 @@ admin.get('/dashboard', async (c) => {
       (SELECT COALESCE(sum(r.amount), 0) FROM refunds r JOIN orders o ON o.order_id = r.order_id
         WHERE r.status = 'DONE' AND r.processed_at LIKE ?4 AND o.confirmed_at IS NOT NULL) AS refunds`,
       hourAt(day, 0), hourAt(day, 24), day, `${month}%`),
-    all(db, `${ORDER_SQL} WHERE b.status <> 'CANCELLED' AND b.start_at >= ? AND b.start_at < ? ORDER BY b.start_at`, hourAt(day, 0), hourAt(day, 24)),
+    // 회의실 예약과 오늘 하루 이용권
+    all(db, `${ORDER_SQL} WHERE (b.status <> 'CANCELLED' AND b.start_at >= ?1 AND b.start_at < ?2) OR (pp.unit = 'DAY' AND p.status <> 'CANCELLED' AND p.start_date = ?3)
+      ORDER BY b.start_at IS NULL, b.start_at, s.sort_no`, hourAt(day, 0), hourAt(day, 24), day),
   ])
   return c.json({ today: day, summary: sum, today_list: todayList })
 })
@@ -69,7 +74,7 @@ const theOrder = async (c: Ctx): Promise<OrderRow> => {
 admin.get('/orders/:id', async (c) => {
   const o = await theOrder(c)
   const s = await getSettings(c.env.DB)
-  return c.json({ order: o, refund_default: o.order_type === 'BOOKING' && o.status === 'PAID' && refundable(o.start_at, Number(s.REFUND_LIMIT_HOURS)) })
+  return c.json({ order: o, refund_default: isShort(o) && o.status === 'PAID' && refundable(useStart(o, s), Number(s.REFUND_LIMIT_HOURS)) })
 })
 
 /** 입금 확인 → 예약 확정 */
@@ -197,25 +202,26 @@ admin.get('/calendar', async (c) => {
   const from = c.req.query('from'), to = c.req.query('to')
   if (!isDate(from) || !isDate(to) || to > addDays(from, 45)) throw new ApiError(400, '조회 기간을 확인해 주세요.')
   const end = addDays(to, 1)
-  const [bookings, closures] = await Promise.all([
+  const [bookings, day_passes, closures] = await Promise.all([
     all(c.env.DB, `${ORDER_SQL} WHERE b.status <> 'CANCELLED' AND b.start_at >= ? AND b.start_at < ? ORDER BY b.start_at, s.sort_no`, from, end),
+    all(c.env.DB, `${ORDER_SQL} WHERE pp.unit = 'DAY' AND p.status <> 'CANCELLED' AND p.start_date BETWEEN ? AND ? ORDER BY p.start_date, s.sort_no`, from, to),
     all(c.env.DB, `SELECT x.*, s.name AS space_name FROM space_closures x JOIN spaces s ON s.space_id = x.space_id WHERE x.start_at < ? AND x.end_at > ? ORDER BY x.start_at`, `${end} 00:00:00`, `${from} 00:00:00`),
   ])
-  return c.json({ bookings, closures })
+  return c.json({ bookings, day_passes, closures })
 })
 
-// ── 월 이용권 ────────────────────────────────────────
+// ── 좌석 이용권 ────────────────────────────────────────
 admin.get('/passes', async (c) => {
   const day = today(), soon = addDays(day, Number((await getSettings(c.env.DB)).PASS_REMIND_DAYS))
   const conds = filters({
     ACTIVE: `p.status = 'ACTIVE' AND p.end_date >= '${day}'`,
-    ENDING: `p.status = 'ACTIVE' AND p.end_date BETWEEN '${day}' AND '${soon}'`,
+    ENDING: `p.status = 'ACTIVE' AND pp.unit = 'MONTH' AND p.end_date BETWEEN '${day}' AND '${soon}'`,
     ENDED: `p.status = 'ACTIVE' AND p.end_date < '${day}'`,
     HOLD: `p.status = 'HOLD'`,
     CANCELLED: `p.status = 'CANCELLED'`,
   })
-  const cond = conds(c.req.query('state'))
-  return paged(c, `${ORDER_SQL} WHERE o.order_type = 'PASS' AND ${cond} ORDER BY p.end_date, o.order_id`)
+  const cond = conds(c.req.query('state')), unit = filters({ DAY: `pp.unit = 'DAY'`, MONTH: `pp.unit = 'MONTH'` })(c.req.query('unit'))
+  return paged(c, `${ORDER_SQL} WHERE o.order_type = 'PASS' AND ${cond} AND ${unit} ORDER BY p.end_date, o.order_id`)
 })
 
 // ── 공간·등급·요금 ───────────────────────────────────
@@ -228,6 +234,18 @@ admin.get('/spaces', async (c) => {
     all(db, 'SELECT * FROM branches ORDER BY branch_id'),
   ])
   return c.json({ list, grades, branches })
+})
+
+/** 지점 이름과 주소. 고객의 오시는 길에 나온다 */
+admin.put('/branches/:id', owner, async (c) => {
+  const id = idParam(c), b = await readBody(c), db = c.env.DB
+  const name = text(b, 'name', '지점명', 50), address = optText(b, 'address', '주소', 200)
+  if (!(await one(db, 'SELECT 1 FROM branches WHERE branch_id = ?', id))) throw new ApiError(404, '지점을 찾을 수 없습니다.')
+  await runChecked(c, [
+    db.prepare('UPDATE branches SET name = ?, address = ? WHERE branch_id = ?').bind(name, address, id),
+    audit(db, uid(c), '지점수정', 'branches', id, `${name}, ${address ?? '주소 없음'}`),
+  ])
+  return c.json({ ok: true })
 })
 
 async function spaceValues(c: Ctx, b: Body) {
@@ -294,23 +312,30 @@ async function saveGrade(c: Ctx, id: number | null) {
 }
 
 admin.get('/products', async (c) => c.json({
-  list: await all(c.env.DB, `SELECT p.*, g.name AS grade_name FROM pass_products p JOIN seat_grades g ON g.grade_id = p.grade_id ORDER BY g.sort_no, p.months, p.product_id`),
+  list: await all(c.env.DB, `SELECT p.*, g.name AS grade_name FROM pass_products p JOIN seat_grades g ON g.grade_id = p.grade_id ORDER BY g.sort_no, g.grade_id, p.unit, p.months, p.product_id`),
 }))
 admin.post('/products', owner, async (c) => saveProduct(c, null))
 admin.put('/products/:id', owner, async (c) => saveProduct(c, idParam(c)))
 async function saveProduct(c: Ctx, id: number | null) {
   const b = await readBody(c), db = c.env.DB
-  const grade = int(b, 'grade_id', '좌석 등급', 1), months = int(b, 'months', '개월수', 1, 24)
+  const grade = int(b, 'grade_id', '좌석 등급', 1), unit = b.unit === undefined ? 'MONTH' : pick(b, 'unit', '기간 단위', ['DAY', 'MONTH'] as const)
+  const months = unit === 'DAY' ? 1 : int(b, 'months', '개월수', 1, 24)
+  if (id) {
+    const old = await one<{ unit: string }>(db, 'SELECT unit FROM pass_products WHERE product_id = ?', id)
+    if (!old) throw new ApiError(404, '요금을 찾을 수 없습니다.')
+    // 이미 판 이용권의 표시와 취소 규칙이 함께 바뀌므로 막는다
+    if (old.unit !== unit) throw new ApiError(400, '하루와 월 단위는 서로 바꿀 수 없습니다. 새로 등록해 주세요.')
+  }
   if (!(await one(db, 'SELECT 1 FROM seat_grades WHERE grade_id = ?', grade))) throw new ApiError(400, '좌석 등급을 확인해 주세요.')
-  const v = [grade, text(b, 'name', '상품명', 50), months, int(b, 'price', '요금', 1), yn(b, 'use_yn')]
+  const v = [grade, text(b, 'name', '상품명', 50), months, int(b, 'price', '요금', 1), yn(b, 'use_yn'), unit]
   try {
     await runChecked(c, [
-      id ? db.prepare('UPDATE pass_products SET grade_id = ?, name = ?, months = ?, price = ?, use_yn = ? WHERE product_id = ?').bind(...v, id)
-        : db.prepare('INSERT INTO pass_products (grade_id, name, months, price, use_yn) VALUES (?, ?, ?, ?, ?)').bind(...v),
+      id ? db.prepare('UPDATE pass_products SET grade_id = ?, name = ?, months = ?, price = ?, use_yn = ?, unit = ? WHERE product_id = ?').bind(...v, id)
+        : db.prepare('INSERT INTO pass_products (grade_id, name, months, price, use_yn, unit) VALUES (?, ?, ?, ?, ?, ?)').bind(...v),
       audit(db, uid(c), id ? '이용권요금수정' : '이용권요금등록', 'pass_products', id ?? String(v[1]), `${v[1]} ${v[3]}원`),
     ])
   } catch (e) {
-    if (isUnique(e)) throw new ApiError(409, '같은 등급과 개월수로 판매 중인 요금이 이미 있습니다.')
+    if (isUnique(e)) throw new ApiError(409, '같은 등급과 기간으로 판매 중인 요금이 이미 있습니다.')
     throw e
   }
   return c.json({ ok: true })
@@ -532,6 +557,28 @@ async function savePromo(c: Ctx, id: number | null) {
   ])
   return c.json({ ok: true })
 }
+
+// ── 문의 ─────────────────────────────────────────────
+admin.get('/inquiries', async (c) => {
+  const status = filters({ NEW: `i.status = 'NEW'`, DONE: `i.status = 'DONE'` })(c.req.query('status'))
+  const kind = filters({ BOOKING: `i.kind = 'BOOKING'`, FRANCHISE: `i.kind = 'FRANCHISE'`, ETC: `i.kind = 'ETC'` })(c.req.query('kind'))
+  return paged(c, `SELECT i.*, u.name AS handler FROM inquiries i LEFT JOIN users u ON u.user_id = i.handled_by WHERE ${status} AND ${kind}
+    AND (i.name LIKE ?1 ESCAPE '\\' OR i.phone LIKE ?2 ESCAPE '\\' OR i.email LIKE ?1 ESCAPE '\\' OR i.region LIKE ?1 ESCAPE '\\' OR i.title LIKE ?1 ESCAPE '\\')
+    ORDER BY i.inquiry_id DESC`, like(c), likeTel(c))
+})
+/** 처리 상태와 메모. 이력에는 문의한 사람의 정보를 남기지 않는다 */
+admin.put('/inquiries/:id', async (c) => {
+  const id = idParam(c), b = await readBody(c), db = c.env.DB
+  const status = pick(b, 'status', '상태', ['NEW', 'DONE'] as const), memo = optText(b, 'memo', '메모', 1000)
+  const old = await one<{ status: string }>(db, 'SELECT status FROM inquiries WHERE inquiry_id = ?', id)
+  if (!old) throw new ApiError(404, '문의를 찾을 수 없습니다.')
+  const KO: Record<string, string> = { NEW: '접수', DONE: '완료' }
+  await runChecked(c, [
+    db.prepare('UPDATE inquiries SET status = ?, memo = ?, handled_by = ?, handled_at = ? WHERE inquiry_id = ? AND status = ?').bind(status, memo, uid(c), now(), id, old.status),
+    audit(db, uid(c), '문의처리', 'inquiries', id, old.status === status ? '메모 수정' : `${KO[old.status]} → ${KO[status]}`),
+  ])
+  return c.json({ ok: true })
+})
 
 // ── 운영 설정·이력 ───────────────────────────────────
 const numIn = (min: number, max: number) => (v: string) => /^\d+$/.test(v) && +v >= min && +v <= max

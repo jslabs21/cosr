@@ -5,10 +5,11 @@
 | migrations/0001_init.sql | 테이블 22개, 인덱스, 기본 지점 1건, 운영 설정 기본값 | 실행 | 실행 |
 | migrations/0002_login_attempts.sql | 비밀번호 시도 횟수 테이블 | 실행 | 실행 |
 | migrations/0003_users_updated_at.sql | 회원 수정일자 컬럼 | 실행 | 실행 |
+| migrations/0004_day_pass_inquiries.sql | 이용권 요금 단위(하루·월), 문의 테이블, 가입 동의 일시와 약관 버전 | 실행 | 실행 |
 | seed/sample_data.sql | 샘플 데이터(모두 임의 값) | 1회 실행 | **실행 금지** |
 | seed/demo_data.sql | 화면 확인용 데모 데이터(오늘 예약, 취소, 환불 등). sample_data.sql 다음에 실행. 다시 실행하면 데모 데이터만 새로 만듦 | 필요할 때마다 실행 | **실행 금지** |
 
-DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0004_*.sql`) 파일을 새로 만듭니다.
+DDL을 고칠 때 이미 실행한 파일은 수정하지 않고 다음 번호(`0005_*.sql`) 파일을 새로 만듭니다.
 
 ## 실행
 `migrations apply`는 아직 실행하지 않은 파일만 순서대로 실행합니다. 운영 DB는 `cosr-prod-db --env production`으로 바꿉니다.
@@ -46,7 +47,7 @@ SELECT * FROM popups WHERE use_yn='Y' AND start_at <= :now AND (end_at IS NULL O
 
 **월 이용권 요금 조회** (화면이 보낸 금액은 쓰지 않음. 결과가 없으면 좌석과 상품의 등급이 다르므로 신청 거부)
 ```sql
-SELECT p.price, p.months FROM pass_products p JOIN spaces s ON s.grade_id = p.grade_id
+SELECT p.price, p.months, p.unit FROM pass_products p JOIN spaces s ON s.grade_id = p.grade_id
  WHERE s.space_id = ? AND p.product_id = ? AND s.space_type = 'SEAT' AND s.use_yn = 'Y' AND p.use_yn = 'Y';
 ```
 

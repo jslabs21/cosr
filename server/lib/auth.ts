@@ -74,7 +74,7 @@ const pwChangeKey = (userId: number) => sha256(`pw:${userId}`)
  * 동시에 보내도 한도를 넘지 못하도록 비밀번호를 확인하기 전에 먼저 1을 더한다.
  * 첫 시도부터 15분이 지나면 다시 1부터 센다. 한도에 닿으면 저장하지 않으므로 잠금이 늘어나지 않는다.
  */
-async function countTry(db: D1Database, key: string, max: number) {
+export async function countTry(db: D1Database, key: string, max: number, what = '비밀번호 시도가') {
   const at = now()
   const row = await one(db, `INSERT INTO login_attempts (key_hash, try_count, reset_at) VALUES (?1, 1, ?2)
     ON CONFLICT (key_hash) DO UPDATE SET
@@ -82,7 +82,7 @@ async function countTry(db: D1Database, key: string, max: number) {
       reset_at  = CASE WHEN reset_at <= ?3 THEN excluded.reset_at ELSE reset_at END
     WHERE reset_at <= ?3 OR try_count < ?4
     RETURNING try_count`, key, addMinutes(at, PW_WINDOW_MIN), at, max)
-  if (!row) throw new ApiError(429, `비밀번호 시도가 너무 많습니다. 최대 ${PW_WINDOW_MIN}분 뒤에 다시 시도해 주세요.`)
+  if (!row) throw new ApiError(429, `${what} 너무 많습니다. 최대 ${PW_WINDOW_MIN}분 뒤에 다시 시도해 주세요.`)
 }
 
 /**

@@ -11,7 +11,8 @@ export async function setup() {
   const db = mf.env.DB
   const ddl = readdirSync('db/migrations').sort().map((f) => readFileSync(`db/migrations/${f}`, 'utf8')).join('\n').replace(/--.*$/gm, '')
   await db.batch(ddl.split(';').map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)))
-  const env: Env = { DB: db, FILES: mf.env.FILES, ACCOUNT_KEY: Buffer.alloc(32, 7).toString('base64') }
+  // 시간제 예약 규칙도 계속 시험한다. 1일권만 받는 실제 설정은 테스트에서 꺼서 확인
+  const env: Env = { HOURLY_BOOKING: 'Y', DB: db, FILES: mf.env.FILES, ACCOUNT_KEY: Buffer.alloc(32, 7).toString('base64') }
 
   const pw = await hashPassword('password1')
   const user = (id: number, mail: string, name: string, role: string) =>

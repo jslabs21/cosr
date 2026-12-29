@@ -5,7 +5,7 @@ import { encryptAccount, maskAccount, maskSaved } from '../lib/crypto.ts'
 import { all, audit, getSettings, notiStaff, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { holdCancel } from '../lib/bankdevice.ts'
 import { waitingForStaff } from '../lib/depositwait.ts'
-import { cancelOrder, createBooking, createPass, describe, expireOrders, findOrder, ORDER_SQL, refundable, type OrderRow } from '../lib/orders.ts'
+import { cancelOrder, createBooking, createPass, describe, expireOrders, findOrder, isShort, ORDER_SQL, refundable, useStart, type OrderRow } from '../lib/orders.ts'
 import { now, today } from '../lib/time.ts'
 import { date, idParam, int, readBody, text, type Body } from '../lib/validate.ts'
 
@@ -59,14 +59,15 @@ async function ownOrder(c: Ctx): Promise<OrderRow> {
 }
 
 /** 고객이 취소할 수 있는지와 환불 여부 */
-function cancelRule(o: OrderRow, limitHours: number): { can: boolean; refund: boolean; note: string } {
+function cancelRule(o: OrderRow, settings: Record<string, string>): { can: boolean; refund: boolean; note: string } {
+  const limitHours = Number(settings.REFUND_LIMIT_HOURS), start = useStart(o, settings)
   if (o.res_status === 'CANCELLED') return { can: false, refund: false, note: '' }
   if (o.status === 'PENDING') return { can: true, refund: false, note: '입금 전이라 바로 취소됩니다.' }
   if (o.status !== 'CLAIMED' && o.status !== 'PAID') return { can: false, refund: false, note: '' }
-  if (o.order_type === 'PASS' && o.status === 'CLAIMED' && o.start_at > today()) return { can: true, refund: o.amount > 0, note: '입금 내역을 확인한 뒤 전액 환불합니다.' }
-  if (o.order_type === 'PASS') return { can: false, refund: false, note: '이용권 중도 해지는 직원에게 문의해 주세요.' }
-  if (o.start_at <= now()) return { can: false, refund: false, note: '이용이 시작된 예약은 취소할 수 없습니다.' }
-  return refundable(o.start_at, limitHours)
+  if (!isShort(o) && o.status === 'CLAIMED' && o.start_at > today()) return { can: true, refund: o.amount > 0, note: '입금 내역을 확인한 뒤 전액 환불합니다.' }
+  if (!isShort(o)) return { can: false, refund: false, note: '이용권 중도 해지는 직원에게 문의해 주세요.' }
+  if (start <= now()) return { can: false, refund: false, note: '이용이 시작된 예약은 취소할 수 없습니다.' }
+  return refundable(start, limitHours)
     ? { can: true, refund: o.amount > 0, note: `이용 ${limitHours}시간 전까지는 전액 환불합니다.${o.status === 'CLAIMED' ? ' 입금 내역을 확인한 뒤 보내 드립니다.' : ''}` }
     : { can: true, refund: false, note: `이용 시작까지 ${limitHours}시간이 남지 않아 취소해도 환불되지 않습니다.` }
 }
@@ -76,7 +77,7 @@ customer.get('/orders/:id', async (c) => {
   const o = await ownOrder(c)
   const s = await getSettings(c.env.DB)
   return c.json({
-    order: o, cancel: cancelRule(o, Number(s.REFUND_LIMIT_HOURS)),
+    order: o, cancel: cancelRule(o, s),
     bank: { name: s.BANK_NAME, account: s.BANK_ACCOUNT, holder: s.BANK_HOLDER },
   })
 })
@@ -106,7 +107,7 @@ customer.post('/orders/:id/cancel', async (c) => {
   const o = await ownOrder(c)
   await limitTry(c, `cancel:${o.user_id}`)
   const b = await readBody(c)
-  const rule = cancelRule(o, Number((await getSettings(c.env.DB)).REFUND_LIMIT_HOURS))
+  const rule = cancelRule(o, await getSettings(c.env.DB))
   if (!rule.can) throw new ApiError(409, rule.note || '취소할 수 없는 상태입니다.')
   // 화면을 열어 둔 사이 24시간이 지나 환불 여부가 바뀌었으면 다시 확인받는다
   if (b.expect_refund !== rule.refund) throw new ApiError(409, '환불 조건이 바뀌었습니다. 새로고침 후 다시 확인해 주세요.')

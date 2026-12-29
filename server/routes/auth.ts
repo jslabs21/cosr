@@ -8,13 +8,17 @@ import { email, password, phone, readBody, text } from '../lib/validate.ts'
 
 export const auth = new Hono<AppEnv>()
 
+/** 가입 때 동의한 이용약관·개인정보처리방침의 버전. 확정한 약관을 올릴 때 시행일(예: 2027-02-01)로 바꾼다 */
+const TERMS_VERSION = 'DRAFT'
+
 auth.post('/signup', async (c) => {
   await limitTry(c, ipKey(c.req.header('cf-connecting-ip')))
   const b = await readBody(c)
-  const mail = email(b), pw = password(b, 'password'), name = text(b, 'name', '이름', 50), tel = phone(b)
+  const mail = email(b), pw = password(b, 'password'), name = text(b, 'name', '이름', 50), tel = phone(b), at = now()
+  if (b.agree_terms !== true || b.agree_privacy !== true) throw new ApiError(400, '이용약관과 개인정보처리방침에 동의해 주세요.')
   try {
-    const r = await c.env.DB.prepare(`INSERT INTO users (email, password_hash, name, phone, role, created_at) VALUES (?, ?, ?, ?, 'CUSTOMER', ?)`)
-      .bind(mail, await hashPassword(pw), name, tel, now()).run()
+    const r = await c.env.DB.prepare(`INSERT INTO users (email, password_hash, name, phone, role, created_at, terms_agreed_at, terms_version) VALUES (?1, ?2, ?3, ?4, 'CUSTOMER', ?5, ?5, ?6)`)
+      .bind(mail, await hashPassword(pw), name, tel, at, TERMS_VERSION).run()
     return c.json({ token: await openSession(c, r.meta.last_row_id) }, 201)
   } catch (e) {
     if (isUnique(e)) throw new ApiError(409, '이미 가입된 이메일입니다.')

@@ -16,7 +16,7 @@ export interface Space {
 
 export interface OrderRow {
   order_id: number; user_id: number; order_type: 'BOOKING' | 'PASS'; amount: number; status: string
-  confirmed_at: string | null; confirm_method: 'STAFF' | 'AUTO'; res_status: string; start_at: string; end_at: string; space_name: string
+  confirmed_at: string | null; confirm_method: 'STAFF' | 'AUTO'; unit: 'DAY' | 'MONTH' | null; res_status: string; start_at: string; end_at: string; space_name: string
   depositor_name: string; user_name: string; created_at: string
 }
 
@@ -49,12 +49,22 @@ export async function dayHours(db: D1Database, spaceId: number, date: string): P
   })
 }
 
+/** 고객이 시간제로 예약할 수 있는지. 직원의 대리 예약은 항상 가능 */
+export const hourlyOpen = (env: Env) => env.HOURLY_BOOKING === 'Y'
+
 /**
  * 1일권을 팔 수 있는 시작 시각인지. 운영 종료까지 시간제로 쓰는 값이 1일권보다 싸면 숨긴다.
  * 1시간 3,000원·1일권 30,000원, 24시 종료면 15시부터 숨겨진다.
+ * 시간제를 고를 수 없는 고객에게는 오늘만 숨긴다. 다른 날도 비교하면 운영시간이 짧을 때 예약할 방법이 없어진다.
  */
-export const dayPassOk = (s: Pick<Space, 'hourly_price' | 'day_price'>, startHour: number, close: number) =>
-  s.day_price !== null && startHour < close && (s.hourly_price ?? 0) * (close - startHour) >= s.day_price
+export const dayPassOk = (s: Pick<Space, 'hourly_price' | 'day_price'>, date: string, startHour: number, close: number, hourly: boolean) =>
+  s.day_price !== null && startHour < close && ((!hourly && date > today()) || (s.hourly_price ?? 0) * (close - startHour) >= s.day_price)
+
+/** 날짜만 고른 1일권의 시작 시각. 오늘은 다음 정시, 다른 날은 운영 시작 시각. 그때부터 운영 종료까지 모두 비어 있지 않으면 null */
+export function dayStart(s: Space, date: string, states: HourState[], settings: Record<string, string>, hourly: boolean): number | null {
+  const { open, close } = openHours(settings), h = states.findIndex((x, i) => i >= open && x !== 'PAST')
+  return h >= 0 && dayPassOk(s, date, h, close, hourly) && states.slice(h, close).every((x) => x === 'FREE') ? h : null
+}
 
 async function beforeOrder(env: Env, wait: (p: Promise<unknown>) => void) {
   await expireOrders(env, wait)
@@ -85,13 +95,20 @@ function savedOrderId(res: D1Result[]): number {
 export interface BookingInput { spaceId: number; date: string; startHour: number; hours: number; priceType: 'HOUR' | 'DAY'; depositor: string }
 
 export async function createBooking(c: Ctx, userId: number, isStaff: boolean, b: BookingInput): Promise<number> {
-  const db = c.env.DB
+  const db = c.env.DB, hourly = isStaff || hourlyOpen(c.env)
+  if (b.priceType === 'HOUR' && !hourly) throw new ApiError(400, '회의실은 하루 단위로만 예약할 수 있습니다.')
   const settings = await beforeOrder(c.env, waiter(c))
   const day = today()
   if (b.date < day || b.date > addDays(day, MAX_AHEAD_DAYS)) throw new ApiError(400, `예약은 오늘부터 ${MAX_AHEAD_DAYS}일 안의 날짜만 가능합니다.`)
   const space = await findSpace(db, b.spaceId, 'ROOM')
   if (!space) throw new ApiError(404, '예약할 수 없는 회의실입니다.')
-  if (b.priceType === 'DAY' && !dayPassOk(space, b.startHour, openHours(settings).close)) throw new ApiError(400, '이 시각부터는 시간제가 더 저렴합니다. 시간제로 예약해 주세요.')
+  if (b.priceType === 'DAY') {
+    if (space.day_price === null) throw new ApiError(400, '1일권을 판매하지 않는 회의실입니다.')
+    if (!dayPassOk(space, b.date, b.startHour, openHours(settings).close, hourly)) {
+      throw new ApiError(400, hourly ? '이 시각부터는 시간제가 더 저렴합니다. 시간제로 예약해 주세요.'
+        : b.date === day ? '오늘 1일권 신청이 끝났습니다. 다른 날짜를 선택해 주세요.' : '이 시각에는 1일권을 시작할 수 없습니다.')
+    }
+  }
 
   const endHour = b.priceType === 'DAY' ? 24 : b.startHour + b.hours
   if (endHour > 24) throw new ApiError(400, '자정을 넘는 예약은 날짜를 나눠서 신청해 주세요.')
@@ -127,6 +144,13 @@ export async function createBooking(c: Ctx, userId: number, isStaff: boolean, b:
   }
 }
 
+/** 하루 이용권의 시작 시각. 회의실 1일권처럼 오늘은 다음 정시, 다른 날은 운영 시작 시각. 오늘 운영이 끝나면 null */
+export function seatDayStart(date: string, settings: Record<string, string>): number | null {
+  const { open, close } = openHours(settings)
+  const h = date > today() ? open : Math.max(open, Number(now().slice(11, 13)) + 1)
+  return h < close ? h : null
+}
+
 export interface PassInput { spaceId: number; productId: number; startDate: string; depositor: string }
 
 export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: PassInput): Promise<number> {
@@ -136,18 +160,21 @@ export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: Pa
   if (b.startDate < day || b.startDate > addDays(day, MAX_AHEAD_DAYS)) throw new ApiError(400, `시작일은 오늘부터 ${MAX_AHEAD_DAYS}일 안에서 선택해 주세요.`)
   const space = await findSpace(db, b.spaceId, 'SEAT')
   // 좌석 등급과 상품 등급이 다르면 결과가 없다
-  const product = space && await one<{ price: number; months: number }>(db,
-    `SELECT price, months FROM pass_products WHERE product_id = ? AND grade_id = ? AND use_yn = 'Y'`, b.productId, space.grade_id)
+  const product = space && await one<{ price: number; months: number; unit: 'DAY' | 'MONTH' }>(db,
+    `SELECT price, months, unit FROM pass_products WHERE product_id = ? AND grade_id = ? AND use_yn = 'Y'`, b.productId, space.grade_id)
   if (!space || !product) throw new ApiError(404, '신청할 수 없는 좌석 또는 이용권입니다.')
 
-  const end = passEndDate(b.startDate, product.months)
+  const oneDay = product.unit === 'DAY', hour = oneDay ? seatDayStart(b.startDate, settings) : null
+  if (oneDay && hour === null) throw new ApiError(400, '오늘 하루 이용권 신청이 끝났습니다. 다른 날짜를 선택해 주세요.')
+  const end = oneDay ? b.startDate : passEndDate(b.startDate, product.months)
   const closed = await one<{ start_at: string }>(db, 'SELECT start_at FROM space_closures WHERE space_id = ? AND start_at < ? AND end_at > ? ORDER BY start_at',
     space.space_id, hourAt(end, 24), hourAt(b.startDate, 0))
   if (closed) throw new ApiError(409, `이용 기간에 휴무·점검(${closed.start_at.slice(0, 10)})이 있어 신청할 수 없습니다.`)
 
   const at = now()
   const promo = await activePromo(db, day)
-  const due = addMinutes(at, Number(settings.DEPOSIT_DUE_HOURS) * 60)
+  const limit = addMinutes(at, Number(settings.DEPOSIT_DUE_HOURS) * 60), start = hour === null ? limit : hourAt(b.startDate, hour)
+  const due = limit < start ? limit : start // 하루 이용권은 회의실처럼 이용 시작이 더 빠르면 시작 시각까지
   try {
     const res = await db.batch([
       insertOrder(db, userId, 'PASS', priceOf(product.price, promo), promo?.promo_id ?? null, b.depositor, due, at, isStaff),
@@ -158,7 +185,7 @@ export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: Pa
     ])
     return savedOrderId(res)
   } catch (e) {
-    if (isUnique(e)) throw new ApiError(409, '선택한 기간에 이미 이용 중인 좌석입니다.')
+    if (isUnique(e)) throw new ApiError(409, oneDay ? '선택한 날에 이미 이용 중인 좌석입니다.' : '선택한 기간에 이미 이용 중인 좌석입니다.')
     throw e
   }
 }
@@ -167,7 +194,7 @@ export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: Pa
 export const ORDER_SQL = `
   SELECT o.order_id, o.user_id, o.order_type, o.list_amount, o.discount_amount, o.amount, o.depositor_name, o.status,
          o.due_at, o.claimed_at, o.confirmed_at, o.confirm_method, o.created_at, u.name AS user_name, u.phone AS user_phone,
-         s.space_id, s.name AS space_name, s.image_path, b.price_type, pp.name AS product_name,
+         s.space_id, s.name AS space_name, s.image_path, b.price_type, pp.name AS product_name, pp.unit,
          COALESCE(b.status, p.status) AS res_status,
          COALESCE(b.start_at, p.start_date) AS start_at, COALESCE(b.end_at, p.end_date) AS end_at,
          COALESCE(b.cancelled_at, p.cancelled_at) AS cancelled_at, COALESCE(b.cancel_reason, p.cancel_reason) AS cancel_reason,
@@ -184,7 +211,12 @@ export const ORDER_SQL = `
 export const findOrder = (db: D1Database, id: number) => one<OrderRow>(db, `${ORDER_SQL} WHERE o.order_id = ?`, id)
 
 export const describe = (o: OrderRow) =>
-  o.order_type === 'BOOKING' ? `${o.space_name} ${o.start_at.slice(0, 16)}` : `${o.space_name} ${o.start_at} ~ ${o.end_at}`
+  o.order_type === 'BOOKING' ? `${o.space_name} ${o.start_at.slice(0, 16)}` : `${o.space_name} ${o.unit === 'DAY' ? `${o.start_at} 하루` : `${o.start_at} ~ ${o.end_at}`}`
+
+/** 하루 단위로 쓰는 예약: 회의실과 하루 이용권. 이용 시작 전 환불 기준을 같이 쓴다 */
+export const isShort = (o: OrderRow) => o.order_type === 'BOOKING' || o.unit === 'DAY'
+/** 이용 시작 일시. 하루 이용권은 그날 운영 시작 시각 */
+export const useStart = (o: OrderRow, settings: Record<string, string>) => (o.order_type === 'BOOKING' ? o.start_at : hourAt(o.start_at, openHours(settings).open))
 
 /**
  * 입금 확인 → 예약 확정. 직원 확인과 공기계 자동 확정이 같이 쓴다.
@@ -270,11 +302,12 @@ export async function expireOrders(env: Env, wait: (p: Promise<unknown>) => void
   const at = now()
   if (!(await one(db, `SELECT 1 FROM orders WHERE status = 'PENDING' AND due_at <= ? LIMIT 1`, at))) return
   // 공기계가 끊겨 입금 알림을 못 받는 동안과, 직원 확인을 기다리는 입금이 있는 주문은 이용이 시작된 것만 취소한다.
-  // 월 이용권은 당일 신청이 많아 시작일 다음 날부터 시작된 것으로 본다
+  // 월 이용권은 당일 신청이 많아 시작일 다음 날부터, 하루 이용권은 그날부터 시작된 것으로 본다
   const keep = (await holdCancel(db, at)) ? 'ALL' : JSON.stringify(await waitingForStaff(db, at))
   const cond = `status = 'PENDING' AND due_at <= ?1 AND ((?2 <> 'ALL' AND order_id NOT IN (SELECT value FROM json_each(CASE WHEN ?2 = 'ALL' THEN '[]' ELSE ?2 END)))
     OR EXISTS (SELECT 1 FROM bookings x WHERE x.order_id = orders.order_id AND x.start_at <= ?1)
-    OR EXISTS (SELECT 1 FROM passes x WHERE x.order_id = orders.order_id AND x.start_date < substr(?1, 1, 10)))`
+    OR EXISTS (SELECT 1 FROM passes x JOIN pass_products y ON y.product_id = x.product_id
+                WHERE x.order_id = orders.order_id AND (x.start_date < substr(?1, 1, 10) OR (y.unit = 'DAY' AND x.start_date = substr(?1, 1, 10)))))`
   const target = `SELECT order_id FROM orders WHERE ${cond}`
   if (!(await one(db, `${target} LIMIT 1`, at, keep))) return
   const q = (sql: string) => db.prepare(sql).bind(at, keep)
@@ -296,6 +329,8 @@ export async function expireOrders(env: Env, wait: (p: Promise<unknown>) => void
 const DEPOSIT_RAW_KEEP_DAYS = 90
 /** 환불을 마친 뒤 계좌번호와 예금주를 보관하는 기간(일) */
 const REFUND_ACCOUNT_KEEP_DAYS = 30
+/** 문의를 보관하는 기간(일). 문의 화면의 개인정보 안내에 적은 기간과 같아야 한다 */
+const INQUIRY_KEEP_DAYS = 365
 
 /**
  * "입금했어요"를 누른 뒤 하루 넘게 확인하지 않은 신청 수를 직원에게 하루 한 번 알린다. 취소는 직원이 판단한다.
@@ -310,7 +345,7 @@ function claimWaitNoti(db: D1Database, at: string) {
     RETURNING noti_id, user_id, title, body`).bind(at, `${addDays(day, -1)} 09:00:00`, `${day} 00:00:00`)
 }
 
-/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 밀린 입금 확인 알림, 지난 세션·환불계좌·입금 알림 원문 정리, 공기계 상태 확인 */
+/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 밀린 입금 확인 알림, 지난 세션·환불계좌·입금 알림 원문·문의 정리, 공기계 상태 확인 */
 export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
   await expireOrders(env, wait)
   const db = env.DB
@@ -330,12 +365,14 @@ export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
       WHERE status = 'DONE' AND processed_at <= ? AND (account_enc IS NOT NULL OR holder_name IS NOT NULL)`)
       .bind(addMinutes(at, -REFUND_ACCOUNT_KEEP_DAYS * 24 * 60)),
     db.prepare('UPDATE bank_deposits SET raw_text = NULL WHERE created_at <= ? AND raw_text IS NOT NULL').bind(addMinutes(at, -DEPOSIT_RAW_KEEP_DAYS * 24 * 60)),
+    db.prepare('DELETE FROM inquiries WHERE created_at <= ?').bind(addMinutes(at, -INQUIRY_KEEP_DAYS * 24 * 60)),
     ...deviceAlerts(db, at, s),
   ]
   // 새벽에 울리지 않도록 9시 이후에만 보내는 알림
   if (at.slice(11, 13) >= '09') {
     const last = addDays(at.slice(0, 10), Number(s.PASS_REMIND_DAYS))
-    const pc = `p.status = 'ACTIVE' AND p.reminded_at IS NULL AND p.end_date >= substr(?1, 1, 10) AND p.end_date <= ?2`
+    const pc = `p.status = 'ACTIVE' AND p.reminded_at IS NULL AND p.end_date >= substr(?1, 1, 10) AND p.end_date <= ?2
+      AND EXISTS (SELECT 1 FROM pass_products x WHERE x.product_id = p.product_id AND x.unit = 'MONTH')`
     stmts.push(
       claimWaitNoti(db, at),
       db.prepare(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)

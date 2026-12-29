@@ -18,6 +18,8 @@ export interface Env {
   LOGIN_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> }
   /** 공기계 전용 요청 제한 */
   BANK_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> }
+  /** 고객의 시간제 예약. 'Y'일 때만 받는다. 사용자 요청(2026-12-29)으로 끄고 1일권과 월 이용권만 받음 */
+  HOURLY_BOOKING?: string
   ACCOUNT_KEY?: string
   FCM_SERVICE_ACCOUNT?: string
 }
