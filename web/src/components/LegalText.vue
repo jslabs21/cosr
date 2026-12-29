@@ -2,13 +2,16 @@
 import { computed, ref } from 'vue'
 import Wait from './Wait.vue'
 import { api } from '../lib/api'
+import { useTel } from '../lib/contact'
+import { tel as show } from '../lib/format'
 import { privacy, terms } from '../lib/legal'
 import { useLoad } from '../lib/list'
 /** 약관 본문. 약관 화면과 가입 화면의 [보기] 창이 같이 쓴다. 입금기한과 환불 기준은 운영 설정의 현재 값을 쓴다 */
 const { kind } = defineProps<{ kind: 'terms' | 'privacy' }>(), isTerms = kind === 'terms'
+const tel = useTel()
 const h = ref<{ deposit_due_hours: number; refund_limit_hours: number }>()
 const { error, load } = useLoad(() => (isTerms ? api.get('/home') : Promise.resolve(undefined)), (r) => { h.value = r })
-const list = computed(() => (isTerms ? h.value && terms({ depositHours: h.value.deposit_due_hours, refundHours: h.value.refund_limit_hours }) : privacy()))
+const list = computed(() => (isTerms ? h.value && terms({ depositHours: h.value.deposit_due_hours, refundHours: h.value.refund_limit_hours }) : privacy(show(tel.value) === '-' ? '' : show(tel.value))))
 </script>
 <template>
   <div class="legal">
