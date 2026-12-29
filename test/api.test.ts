@@ -782,8 +782,17 @@ describe('문의 접수', () => {
     expect(l[1]).toMatchObject({ kind: 'FRANCHISE', phone: '01011112222', email: 'ask@t.co', region: '부산', status: 'NEW', agreed_at: START, hope_date: null })
     expect(l[0]).toMatchObject({ kind: 'BOOKING', email: null, hope_date: '2027-01-05' })
     const n = (await t.db.prepare(`SELECT body FROM notifications WHERE noti_type = 'INQUIRY'`).all<any>()).results
-    expect(n.length).toBeGreaterThanOrEqual(4) // 직원과 최종관리자에게 2건씩
+    expect(n.length).toBe(await t.val(`SELECT count(*) FROM users WHERE role IN ('STAFF','ADMIN') AND status = 'ACTIVE'`)) // 잇달아 온 두 번째 문의는 따로 알리지 않는다
     expect(n.some((x) => /김문의|1111/.test(x.body))).toBe(false)
+  })
+  test('처리 전 문의가 이어지면 직원 알림은 10분에 한 번. 문의는 모두 저장', async () => {
+    const crew = (await t.val(`SELECT count(*) FROM users WHERE role IN ('STAFF','ADMIN') AND status = 'ACTIVE'`)) as number
+    const sent = async () => ((await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'INQUIRY'`)) as number) / crew
+    await ask(); setNow('2027-01-05 08:39:59'); await ask(); expect(await sent()).toBe(1)
+    setNow('2027-01-05 08:40:00'); await ask(); expect(await sent()).toBe(2)
+    // 온 문의를 모두 처리했으면 기다리지 않고 바로 알린다
+    await t.db.prepare(`UPDATE inquiries SET status = 'DONE'`).run()
+    setNow('2027-01-05 08:41:00'); await ask(); expect([await sent(), await t.val('SELECT count(*) FROM inquiries')]).toEqual([3, 4])
   })
   test('한 곳에서 15분에 5건까지', async () => {
     const r = []; for (let i = 0; i < 6; i++) r.push(await ask())

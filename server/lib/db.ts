@@ -22,11 +22,11 @@ export function notiUser(db: D1Database, userId: number, type: string, title: st
     SELECT ?, ?, ?, ?, ? WHERE changes() > 0 RETURNING noti_id, user_id, title, body`).bind(userId, type, title, body, now())
 }
 
-/** 직원과 최종관리자 모두에게. 여러 건이 들어가므로 batch의 마지막에 둔다 */
-export function notiStaff(db: D1Database, type: string, title: string, body: string): Stmt {
+/** 직원과 최종관리자 모두에게. 여러 건이 들어가므로 batch의 마지막에 둔다. cond를 주면 그 조건일 때만 보낸다 */
+export function notiStaff(db: D1Database, type: string, title: string, body: string, cond = '1 = 1', ...args: string[]): Stmt {
   return db.prepare(`INSERT INTO notifications (user_id, noti_type, title, body, created_at)
-    SELECT user_id, ?, ?, ?, ? FROM users WHERE role IN ('STAFF','ADMIN') AND status = 'ACTIVE' AND changes() > 0
-    RETURNING noti_id, user_id, title, body`).bind(type, title, body, now())
+    SELECT user_id, ?, ?, ?, ? FROM users WHERE role IN ('STAFF','ADMIN') AND status = 'ACTIVE' AND changes() > 0 AND ${cond}
+    RETURNING noti_id, user_id, title, body`).bind(type, title, body, now(), ...args)
 }
 
 /** batch를 실행하고, 저장된 알림이 있으면 응답 뒤에 푸시를 보낸다 */

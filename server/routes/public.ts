@@ -104,7 +104,10 @@ pub.get('/seats', async (c) => {
 })
 
 const INQUIRY = { BOOKING: '예약상담', FRANCHISE: '가맹문의', ETC: '기타문의' }
-/** 문의 접수. 로그인이 필요 없어 접속 위치마다 15분에 5건까지 받는다. 알림에는 문의한 사람의 정보를 넣지 않는다 */
+/**
+ * 문의 접수. 로그인이 필요 없어 접속 위치마다 15분에 5건까지 받는다. 알림에는 문의한 사람의 정보를 넣지 않는다.
+ * 여러 위치에서 잇달아 보내도 알림이 쌓이지 않게, 처리 전 문의가 이어지면 10분(정각부터 나눈 구간)에 한 번만 알린다
+ */
 pub.post('/inquiries', async (c) => {
   const db = c.env.DB, at = now(), ip = ipKey(c.req.header('cf-connecting-ip'))
   await limitTry(c, `inquiry:${ip}`)
@@ -118,7 +121,8 @@ pub.post('/inquiries', async (c) => {
   await countTry(db, sha256(`inquiry:${ip}`), 5, '문의 접수가')
   await runChecked(c, [
     db.prepare('INSERT INTO inquiries (kind, name, phone, email, hope_date, region, title, content, agreed_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)').bind(kind, ...v, at),
-    notiStaff(db, 'INQUIRY', '새 문의가 들어왔습니다', `${INQUIRY[kind]}가 접수되었습니다. 문의 관리에서 확인해 주세요.`),
+    notiStaff(db, 'INQUIRY', '새 문의가 들어왔습니다', `${INQUIRY[kind]}가 접수되었습니다. 문의 관리에서 확인해 주세요.`,
+      `(SELECT count(*) FROM inquiries WHERE status = 'NEW' AND created_at >= ?) = 1`, `${at.slice(0, 15)}0:00`),
   ])
   return c.json({ ok: true }, 201)
 })
