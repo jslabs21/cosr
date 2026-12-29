@@ -34,7 +34,7 @@ async function submit() {
         <label class="ck"><input v-model="adult" type="checkbox" required />만 14세 이상입니다 (필수)</label>
         <div class="ag"><label class="ck"><input v-model="f.agree_terms" type="checkbox" required />서비스이용약관 동의 (필수)</label><button type="button" @click="view = 'terms'">보기</button></div>
         <div class="ag"><label class="ck"><input v-model="f.agree_privacy" type="checkbox" required />개인정보 수집·이용 동의 (필수)</label><button type="button" @click="view = 'privacy'">보기</button></div>
-        <p class="sub small">이메일, 비밀번호, 이름, 휴대폰 번호를 회원 확인과 예약 안내에 쓰고 탈퇴할 때까지 보관합니다. 동의하지 않을 수 있으며, 이 경우 가입할 수 없습니다.</p>
+        <p class="sub small">이메일, 비밀번호, 이름, 휴대폰 번호를 회원 확인과 예약 안내에 쓰고 탈퇴할 때까지 보관합니다. 예약한 적이 있으면 탈퇴 뒤 이름, 이메일, 휴대폰 번호, 입금자명을 분리해 5년 동안 보관합니다. 동의하지 않을 수 있으며, 이 경우 가입할 수 없습니다.</p>
       </div>
       <button class="btn main wide" :disabled="busy">가입하기</button>
     </form>

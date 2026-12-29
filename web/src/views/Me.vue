@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import Modal from '../components/Modal.vue'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { PW_MIN } from '../lib/password'
@@ -17,6 +18,21 @@ async function change() {
     pw.password = pw.new_password = again.value = ''
     if (forced) await router.replace(auth.isStaff ? '/admin' : '/')
   }
+}
+
+// 회원 탈퇴. 진행 중인 예약이나 환불이 있으면 서버가 막고 이유를 알려 준다
+const leaving = ref(false), leavePw = ref(''), why = ref(''), busy = ref(false)
+function openLeave() { leavePw.value = why.value = ''; leaving.value = true }
+async function leave() {
+  busy.value = true
+  why.value = ''
+  try {
+    await api.post('/me/withdraw', { password: leavePw.value })
+    auth.clear()
+    toast('탈퇴했습니다. 이용해 주셔서 감사합니다.')
+    await router.replace('/')
+  } catch (e) { why.value = e instanceof Error ? e.message : '탈퇴하지 못했습니다.' }
+  busy.value = false
 }
 </script>
 <template>
@@ -36,5 +52,20 @@ async function change() {
       <label class="f">새 비밀번호 확인<input v-model="again" type="password" autocomplete="new-password" required /></label>
       <button class="btn main">변경</button>
     </form>
+    <div v-if="!auth.isStaff" class="row end"><button type="button" class="btn sm" @click="openLeave">회원 탈퇴</button></div>
+    <Modal v-if="leaving" title="회원 탈퇴" small @close="leaving = false">
+      <form class="stack" @submit.prevent="leave">
+        <p>탈퇴하면 바로 로그아웃되고, 내 예약과 이용권 내역을 다시 볼 수 없습니다. 되돌릴 수 없습니다.</p>
+        <ul>
+          <li>예약한 적이 있으면 이름, 이메일, 휴대폰 번호, 입금자명을 따로 옮겨 거래 분쟁 확인에만 쓰고 5년 뒤 지웁니다.</li>
+          <li>예약한 적이 없으면 바로 지웁니다.</li>
+          <li>진행 중인 예약이나 환불이 있으면 끝난 뒤에 탈퇴할 수 있습니다.</li>
+        </ul>
+        <label class="f">비밀번호<input v-model="leavePw" type="password" autocomplete="current-password" required /></label>
+        <p v-if="why" class="warn" role="alert">{{ why }}</p>
+        <div class="row end"><button type="button" class="btn" @click="leaving = false">닫기</button><button class="btn danger" :disabled="busy">탈퇴하기</button></div>
+      </form>
+    </Modal>
   </div>
 </template>
+<style scoped>ul { display: grid; gap: 4px; margin: 0; padding-left: 20px; }</style>
