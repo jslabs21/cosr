@@ -1144,6 +1144,13 @@ describe('관리', () => {
     setNow('2027-01-06 00:00:00')
     expect((await t.call(null, 'GET', '/api/home')).body.popups).toHaveLength(0)
   })
+  test('고객 문의 전화번호: 최종관리자가 넣으면 첫 화면 API에 나오고, 비울 수 있음', async () => {
+    const put = (v: unknown, tk = admin) => t.call(tk, 'PUT', '/api/admin/settings', { CONTACT_TEL: v }), shown = async () => (await t.call(null, 'GET', '/api/home')).body.contact_tel
+    expect(await shown()).toBe('')
+    expect((await put('02-000-0000', staff)).status).toBe(403)
+    for (const v of ['02-000', '0'.repeat(21), '-02-000-0000', '02--000-0000', '02 000 0000', '02-000-0000<b>', '전화', 20000000, null]) expect([v, (await put(v)).status]).toEqual([v, 400])
+    for (const v of ['02-000-0000', '15000000', '050-0000-0000', '']) expect([v, (await put(v)).status, await shown()]).toEqual([v, 200, v])
+  })
   test('등급·요금·공간 등록과 조회 화면 API', async () => {
     expect((await t.call(admin, 'POST', '/api/admin/grades', { name: '창가석', sort_no: 2 })).status).toBe(200)
     expect((await t.call(admin, 'POST', '/api/admin/grades', { name: '창가석', sort_no: 2 })).status).toBe(409)

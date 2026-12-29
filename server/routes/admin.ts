@@ -619,6 +619,7 @@ const SETTING_RULES: Record<string, (v: string) => boolean> = {
   OPEN_TIME: (v) => /^([01]\d|2[0-3]):00$/.test(v), CLOSE_TIME: (v) => /^(0[1-9]|1\d|2[0-4]):00$/.test(v),
   BANK_PUSH_MODE: (v) => ['OFF', 'CAPTURE', 'SHADOW', 'LIVE'].includes(v), BANK_PUSH_ALERT_MIN: numIn(10, 720), BANK_PUSH_HOLD_CANCEL: (v) => v === 'Y' || v === 'N',
   BANK_NAME: (v) => v.length <= 30, BANK_ACCOUNT: (v) => /^[\d-]{0,30}$/.test(v), BANK_HOLDER: (v) => v.length <= 30,
+  CONTACT_TEL: (v) => v === '' || (/^\d+(-\d+)*$/.test(v) && v.length >= 8 && v.length <= 20),
 }
 admin.get('/settings', owner, async (c) => c.json({ list: await all(c.env.DB, 'SELECT setting_key, setting_value, description, updated_at FROM settings') }))
 admin.put('/settings', owner, async (c) => {

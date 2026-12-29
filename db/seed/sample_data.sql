@@ -42,6 +42,7 @@ INSERT INTO popups (title, content, link_url, start_at, end_at, sort_no) VALUES
 UPDATE settings SET setting_value = '샘플은행'      WHERE setting_key = 'BANK_NAME';
 UPDATE settings SET setting_value = '000-0000-0000' WHERE setting_key = 'BANK_ACCOUNT';
 UPDATE settings SET setting_value = '샘플예금주'    WHERE setting_key = 'BANK_HOLDER';
+UPDATE settings SET setting_value = '000-0000-0000' WHERE setting_key = 'CONTACT_TEL';
 
 -- 주문: 상태별 1건씩 + 이용권 1건
 INSERT INTO orders (order_id, user_id, order_type, list_amount, discount_amount, promo_id, amount, depositor_name, status, due_at, claimed_at, confirmed_by, confirmed_at) VALUES

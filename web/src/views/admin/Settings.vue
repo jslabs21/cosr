@@ -43,6 +43,9 @@ const HOURS = Array.from({ length: 25 }, (_, h) => `${String(h).padStart(2, '0')
       <div class="cols"><label class="f">지점 이름<input v-model="b.name" maxlength="50" required /></label><label class="f">주소<input v-model="b.address" maxlength="200" /></label></div>
       <div class="row between"><p class="sub small">고객 사이트의 오시는 길에 표시됩니다.</p><button class="btn">지점 저장</button></div></form>
     <form class="stack" @submit.prevent="saveSet">
+      <section class="card stack"><h2>고객 문의</h2>
+        <div class="cols"><label class="f">문의 전화번호<input v-model.trim="s.CONTACT_TEL" type="tel" pattern="[0-9]+(-[0-9]+)*" minlength="8" maxlength="20" title="숫자와 하이픈만 8자 이상" placeholder="031-000-0000" /></label></div>
+        <p class="sub small">고객 사이트의 하단, 예약 상담, 개인정보처리방침에 표시됩니다. 비워 두면 표시하지 않습니다.</p></section>
       <section class="card stack"><h2>입금 계좌</h2><p v-if="!s.BANK_ACCOUNT" class="warn">계좌번호를 저장해야 고객이 예약할 수 있습니다.</p>
         <div class="cols"><label class="f">은행<input v-model="s.BANK_NAME" maxlength="30" /></label><label class="f">계좌번호<input v-model="s.BANK_ACCOUNT" pattern="[0-9\-]*" maxlength="30" /></label><label class="f">예금주<input v-model="s.BANK_HOLDER" maxlength="30" /></label></div></section>
       <section class="card stack"><h2>예약 규칙</h2>

@@ -24,6 +24,7 @@ pub.get('/home', async (c) => {
   return c.json({
     popups, promo, branches, max_ahead_days: MAX_AHEAD_DAYS,
     deposit_due_hours: Number(settings.DEPOSIT_DUE_HOURS), refund_limit_hours: Number(settings.REFUND_LIMIT_HOURS),
+    contact_tel: settings.CONTACT_TEL ?? '', // 비어 있으면 화면에 표시하지 않는다
   })
 })
 
