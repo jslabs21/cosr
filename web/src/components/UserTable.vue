@@ -2,13 +2,13 @@
 import { ref } from 'vue'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { todayKst, ymdhm } from '../lib/format'
+import { tel, todayKst, ymdhm } from '../lib/format'
 import { PW_MIN } from '../lib/password'
 import { ask, attempt } from '../lib/ui'
 import DataGrid from './DataGrid.vue'
 import Modal from './Modal.vue'
 /** 고객·직원 목록 공통: 수정, 이용정지, 비밀번호 리셋 */
-defineProps<{ rows: any[]; loading: boolean; showRole?: boolean }>()
+defineProps<{ rows: any[]; loading: boolean; error?: string; showRole?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const auth = useAuth()
 const old = ref<any>(null), f = ref<any>(null) // 원래 값과 입력 중인 값
@@ -41,8 +41,9 @@ async function reset(u: any) {
 }
 </script>
 <template>
-  <DataGrid :rows="rows" :loading="loading" :cols="[{ key: 'user_id', name: 'user_id' }, ...(showRole ? [{ key: 'role', name: '관리유형' }] : []), { key: 'name', name: '이름' }, { key: 'email', name: '이메일(로그인 아이디)' }, { key: 'phone', name: '휴대폰' }, { key: 'status', name: '상태' }, { key: 'created_at', name: '가입일' }, { key: 'updated_at', name: '수정일자' }, { key: 'x', name: '관리' }]">
+  <DataGrid :rows="rows" :loading="loading" :error="error" @retry="emit('changed')" :cols="[{ key: 'user_id', name: 'user_id' }, ...(showRole ? [{ key: 'role', name: '관리유형' }] : []), { key: 'name', name: '이름' }, { key: 'email', name: '이메일(로그인 아이디)' }, { key: 'phone', name: '휴대폰' }, { key: 'status', name: '상태' }, { key: 'created_at', name: '가입일' }, { key: 'updated_at', name: '수정일자' }, { key: 'x', name: '관리' }]">
     <template #role="{ row }">{{ ({ ADMIN: '최종관리자', STAFF: '직원', CUSTOMER: '고객' } as any)[row.role] }}</template>
+    <template #phone="{ row }"><span class="num">{{ tel(row.phone) }}</span></template>
     <template #status="{ row }"><span class="badge" :class="row.status === 'ACTIVE' ? 'green' : 'red'">{{ ({ ACTIVE: '이용 중', BLOCKED: '정지', LEFT: '탈퇴' } as any)[row.status] }}</span></template>
     <template #created_at="{ row }"><span class="num">{{ row.created_at.slice(0, 10) }}</span></template>
     <template #updated_at="{ row }"><span class="num">{{ ymdhm(row.updated_at) }}</span></template>

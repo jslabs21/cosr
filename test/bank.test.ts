@@ -372,6 +372,8 @@ describe('직원 처리', () => {
     const [d1, d2] = await deps()
     const c = await t.call(staff, 'GET', `/api/admin/bank-deposits/${d1.deposit_id}/candidates`)
     expect(c.body.list.map((o: any) => o.order_id).sort()).toEqual([x, y].sort())
+    const found = async (q: string) => (await t.call(staff, 'GET', `/api/admin/bank-deposits/${d1.deposit_id}/candidates?q=${encodeURIComponent(q)}`)).body.list.length
+    expect([await found('010-0000-0000'), await found('01000000000'), await found('010-9999-0000')]).toEqual([2, 2, 0]) // 붙임표를 넣어도 찾는다
     const r = await Promise.all([link(d1.deposit_id, { order_id: x }), link(d1.deposit_id, { order_id: y }), link(d2.deposit_id, { order_id: x })])
     expect(r.filter((z) => z.status === 200).length).toBeGreaterThanOrEqual(1)
     expect(r.filter((z) => z.status === 409).length).toBeGreaterThanOrEqual(1)

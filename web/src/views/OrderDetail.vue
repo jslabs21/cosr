@@ -4,16 +4,17 @@ import { useRoute } from 'vue-router'
 import AccountFields from '../components/AccountFields.vue'
 import Modal from '../components/Modal.vue'
 import State from '../components/State.vue'
+import Wait from '../components/Wait.vue'
 import { api } from '../lib/api'
 import { period, won, ymdhm } from '../lib/format'
+import { useLoad } from '../lib/list'
 import { ask, attempt, toast } from '../lib/ui'
 
 const route = useRoute(), id = route.params.id
 const d = ref<any>()
 const form = ref<'' | 'cancel' | 'account'>(''), busy = ref(false)
 const acc = ref({ bank_name: '', account_no: '', holder_name: '' })
-const load = () => attempt(async () => { d.value = await api.get(`/my/orders/${id}`) })
-void load()
+const { error, load } = useLoad(() => api.get(`/my/orders/${id}`), (r) => { d.value = r })
 
 async function act(fn: () => Promise<unknown>, okText: string) {
   busy.value = true
@@ -36,7 +37,8 @@ const copy = () => navigator.clipboard.writeText(d.value.bank.account).then(() =
 </script>
 
 <template>
-  <div v-if="d" class="page narrow">
+  <div v-if="error || !d" class="page narrow"><Wait :error="error" :rows="[32, 280, 240]" @retry="load" /></div>
+  <div v-else class="page narrow">
     <div class="row between"><h1>{{ d.order.space_name }}</h1><State :o="d.order" /></div>
 
     <section v-if="d.order.status === 'PENDING'" class="card stack pay">

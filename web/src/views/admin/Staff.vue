@@ -5,14 +5,14 @@ import UserTable from '../../components/UserTable.vue'
 import { api } from '../../lib/api'
 import { useList } from '../../lib/list'
 import { attempt } from '../../lib/ui'
-const { rows, loading, load } = useList('/admin/staff')
+const { rows, loading, error, load } = useList('/admin/staff')
 const f = ref<any>(null), temp = ref('')
 async function save() { if (await attempt(async () => { temp.value = (await api.post('/admin/staff', f.value)).temp_password })) { f.value = null; await load() } }
 </script>
 <template>
   <div class="page">
     <div class="row between"><h1>직원 계정</h1><button class="btn main" @click="f = { name: '', email: '', phone: '' }">직원 등록</button></div>
-    <UserTable show-role :rows="rows" :loading="loading" @changed="load" />
+    <UserTable show-role :rows="rows" :loading="loading" :error="error" @changed="load" />
     <Modal v-if="f" title="직원 등록" small @close="f = null">
       <form class="stack" @submit.prevent="save">
         <label class="f">이름<input v-model="f.name" maxlength="50" required /></label>
@@ -26,4 +26,4 @@ async function save() { if (await attempt(async () => { temp.value = (await api.
     </Modal>
   </div>
 </template>
-<style scoped>.pw { padding: 14px; border-radius: 8px; background: var(--bg); font: 600 20px/1.4 ui-monospace, Consolas, monospace; text-align: center; user-select: all; }</style>
+<style scoped>.pw { padding: 16px; border-radius: var(--r); background: var(--bg); font: 600 20px/1.4 ui-monospace, Consolas, monospace; text-align: center; user-select: all; }</style>

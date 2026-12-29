@@ -21,4 +21,4 @@ async function pick(e: Event) {
     <div v-if="path"><button type="button" class="btn sm" @click="path = null">사진 빼기</button></div>
   </div>
 </template>
-<style scoped>img { max-height: 180px; border-radius: 8px; justify-self: start; }</style>
+<style scoped>img { max-height: 180px; border-radius: var(--r); justify-self: start; }</style>

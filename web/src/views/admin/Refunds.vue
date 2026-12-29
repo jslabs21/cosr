@@ -5,11 +5,11 @@ import DataGrid from '../../components/DataGrid.vue'
 import Modal from '../../components/Modal.vue'
 import Pager from '../../components/Pager.vue'
 import { api } from '../../lib/api'
-import { period, won, ymdhm } from '../../lib/format'
+import { period, tel, won, ymdhm } from '../../lib/format'
 import { useList } from '../../lib/list'
 import { ask, attempt, latestOnly } from '../../lib/ui'
 const query = ref({ status: 'WAIT' })
-const { rows, total, size, page, loading, load } = useList('/admin/refunds', query)
+const { rows, total, size, page, loading, error, load } = useList('/admin/refunds', query)
 const cur = ref<any>(null), acc = ref<any>(null), edit = ref(false), checked = ref(false), busy = ref(false)
 const form = ref({ bank_name: '', account_no: '', holder_name: '' })
 const latest = latestOnly() // 늦게 온 다른 건의 계좌가 보이면 잘못 송금할 수 있다
@@ -43,18 +43,18 @@ async function saveAcc() {
       <button :class="{ on: query.status === 'WAIT' }" @click="query.status = 'WAIT'">환불 대기</button>
       <button :class="{ on: query.status === 'DONE' }" @click="query.status = 'DONE'">환불 완료</button>
     </div>
-    <DataGrid clickable :rows="rows" :loading="loading" :cols="[{ key: 'user_name', name: '고객' }, { key: 'refund_amount', name: '환불 금액', align: 'right' }, { key: 'has_account', name: '환불계좌' }, { key: 'checked', name: '입금 확인' }, { key: 'space_name', name: '공간' }, { key: 'period', name: '이용' }, { key: 'at', name: query.status === 'WAIT' ? '취소일시' : '환불일시' }]" @pick="open">
+    <DataGrid clickable :rows="rows" :loading="loading" :error="error" @retry="load" :cols="[{ key: 'user_name', name: '고객' }, { key: 'refund_amount', name: '환불 금액', align: 'right' }, { key: 'has_account', name: '환불계좌' }, { key: 'checked', name: '입금 확인' }, { key: 'space_name', name: '공간' }, { key: 'period', name: '이용' }, { key: 'at', name: query.status === 'WAIT' ? '취소일시' : '환불일시' }]" @pick="open">
       <template #refund_amount="{ row }"><b>{{ won(row.refund_amount) }}</b></template>
       <template #has_account="{ row }"><span class="badge" :class="row.has_account ? 'green' : row.refund_status === 'DONE' ? '' : 'amber'">{{ row.has_account ? '입력됨' : row.refund_status === 'DONE' ? '삭제됨' : '미입력' }}</span></template>
       <template #checked="{ row }"><span class="badge" :class="row.confirmed_at ? 'green' : 'red'">{{ row.confirmed_at ? '확인됨' : '통장 확인 필요' }}</span></template>
       <template #period="{ row }"><span class="num">{{ period(row as any) }}</span></template>
       <template #at="{ row }"><span class="num">{{ ymdhm(query.status === 'WAIT' ? row.cancelled_at : row.refunded_at) }}</span></template>
     </DataGrid>
-    <Pager v-model="page" :total="total" :size="size" />
+    <Pager v-if="!error" v-model="page" :total="total" :size="size" />
 
     <Modal v-if="cur" title="환불" @close="cur = null">
       <dl class="kv">
-        <dt>고객</dt><dd>{{ cur.user_name }} <span class="num sub">{{ cur.user_phone }}</span></dd>
+        <dt>고객</dt><dd>{{ cur.user_name }} <span class="num sub">{{ tel(cur.user_phone) }}</span></dd>
         <dt>입금자명</dt><dd>{{ cur.depositor_name }}</dd>
         <dt>결제금액</dt><dd class="num">{{ won(cur.amount) }}</dd>
         <dt>환불 금액</dt><dd class="num"><b>{{ won(cur.refund_amount) }}</b></dd>

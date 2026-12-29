@@ -4,7 +4,7 @@ import { clearTries, requireRole } from '../lib/auth.ts'
 import { decryptAccount, encryptAccount, hashPassword, maskAccount, maskSaved, sha256, tempPassword } from '../lib/crypto.ts'
 import { abortIfNone, all, audit, getSettings, isUnique, notiUser, one, runChecked, waiter } from '../lib/db.ts'
 import { attachSuggested } from '../lib/deposits.ts'
-import { filters, like, paged } from '../lib/list.ts'
+import { filters, like, likeTel, paged } from '../lib/list.ts'
 import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, ORDER_SQL, refundable, refundStmts, type OrderRow } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
 import { date, dateTime, idParam, int, loginId, optText, password, phone, pick, readBody, text, yn, type Body } from '../lib/validate.ts'
@@ -25,8 +25,10 @@ admin.get('/dashboard', async (c) => {
     one(db, `SELECT
       (SELECT count(*) FROM bookings WHERE status = 'CONFIRMED' AND start_at >= ?1 AND start_at < ?2) AS today_bookings,
       (SELECT count(*) FROM orders WHERE status = 'CLAIMED') AS claimed,
+      (SELECT min(claimed_at) FROM orders WHERE status = 'CLAIMED') AS claimed_oldest,
       (SELECT count(*) FROM orders WHERE status = 'PENDING') AS pending,
       (SELECT count(*) FROM refunds WHERE status = 'WAIT') AS refund_wait,
+      (SELECT min(created_at) FROM refunds WHERE status = 'WAIT') AS refund_oldest,
       (SELECT count(*) FROM bank_deposits WHERE match_status IN ('SUGGEST','UNMATCHED')) AS deposit_open,
       (SELECT count(*) FROM passes WHERE status = 'ACTIVE' AND start_date <= ?3 AND end_date >= ?3) AS active_passes,
       -- 취소된 뒤 연결한 입금은 신청 금액과 다를 수 있어 실제 입금액으로 센다. 확정된 예약은 나눠 낸 경우가 있어 신청 금액으로 센다
@@ -52,7 +54,7 @@ admin.get('/orders', async (c) => {
   if (isDate(to)) { w.push('COALESCE(b.start_at, p.start_date) < ?'); a.push(addDays(to, 1)) }
   if (c.req.query('q')) {
     w.push(`(u.name LIKE ? ESCAPE '\\' OR o.depositor_name LIKE ? ESCAPE '\\' OR u.phone LIKE ? ESCAPE '\\')`)
-    a.push(like(c), like(c), like(c))
+    a.push(like(c), like(c), likeTel(c))
   }
   const sort = c.req.query('sort') === 'oldest' ? 'COALESCE(o.claimed_at, o.created_at)' : 'o.order_id DESC'
   return paged(c, `${ORDER_SQL} ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY ${sort}`, ...a)
@@ -344,10 +346,9 @@ const USER_COLS = 'user_id, email, name, phone, role, status, must_change_pw, cr
 /** 회원 검색: user_id(정확히 일치), 아이디·이메일, 이름, 휴대폰. 직원에게는 고객만 보인다 */
 admin.get('/users', async (c) => {
   const role = c.get('user').role === 'ADMIN' ? (c.req.query('role') ?? '') : 'CUSTOMER'
-  const tel = like(c, (q) => (/^[\d\s-]*\d[\d\s-]*$/.test(q) ? q.replace(/[\s-]/g, '') : q)) // 010-1234-5678도 찾는다
   return paged(c, `SELECT ${USER_COLS} FROM users WHERE (?2 = '' OR role = ?2) AND (?3 = '' OR status = ?3)
     AND (name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\' OR phone LIKE ?4 ESCAPE '\\' OR CAST(user_id AS TEXT) = ?5)
-    ORDER BY CAST(user_id AS TEXT) = ?5 DESC, user_id DESC`, like(c), role, c.req.query('status') ?? '', tel, (c.req.query('q') ?? '').trim())
+    ORDER BY CAST(user_id AS TEXT) = ?5 DESC, user_id DESC`, like(c), role, c.req.query('status') ?? '', likeTel(c), (c.req.query('q') ?? '').trim())
 })
 admin.get('/staff', owner, async (c) => c.json({ list: await all(c.env.DB, `SELECT ${USER_COLS} FROM users WHERE role IN ('STAFF','ADMIN') ORDER BY role, user_id`) }))
 

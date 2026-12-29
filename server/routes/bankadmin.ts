@@ -5,7 +5,7 @@ import { alertMin } from '../lib/bankdevice.ts'
 import { newToken, sha256 } from '../lib/crypto.ts'
 import { all, audit, getSettings, isUnique, one, runChecked } from '../lib/db.ts'
 import { linkStmt, NO_DEPOSIT, type Deposit } from '../lib/deposits.ts'
-import { filters, like, paged } from '../lib/list.ts'
+import { filters, like, likeTel, paged } from '../lib/list.ts'
 import { confirmStmts, findOrder, ORDER_SQL, refundStmts } from '../lib/orders.ts'
 import { addMinutes, now } from '../lib/time.ts'
 import { idParam, int, optText, readBody, text } from '../lib/validate.ts'
@@ -39,10 +39,10 @@ async function theDeposit(c: Ctx): Promise<Deposit> {
 /** 연결할 주문 찾기. 검색어가 없으면 금액이 같은 주문과 추천 주문 */
 bankAdmin.get('/bank-deposits/:id/candidates', async (c) => {
   const d = await theDeposit(c), q = (c.req.query('q') ?? '').trim()
-  const cond = q ? `(u.name LIKE ?2 ESCAPE '\\' OR o.depositor_name LIKE ?2 ESCAPE '\\' OR u.phone LIKE ?2 ESCAPE '\\')` : '(o.amount = ?2 OR o.order_id = ?1)'
+  const cond = q ? `(u.name LIKE ?2 ESCAPE '\\' OR o.depositor_name LIKE ?2 ESCAPE '\\' OR u.phone LIKE ?4 ESCAPE '\\')` : '(o.amount = ?2 OR o.order_id = ?1)'
   return c.json({
     list: await all(c.env.DB, `${ORDER_SQL} WHERE ${cond} AND ${NO_DEPOSIT} AND o.created_at >= ?3 ORDER BY o.order_id = ?1 DESC, o.order_id DESC LIMIT 30`,
-      d.suggest_order_id, q ? like(c) : d.amount, addMinutes(now(), -60 * 1440)),
+      d.suggest_order_id, q ? like(c) : d.amount, addMinutes(now(), -60 * 1440), ...(q ? [likeTel(c)] : [])),
   })
 })
 

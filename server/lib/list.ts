@@ -18,3 +18,5 @@ export const filters = (conds: Record<string, string>) => (key?: string) => (key
 
 /** 검색어(q). %와 _는 글자 그대로 찾는다 */
 export const like = (c: Ctx, change = (q: string) => q) => `%${change((c.req.query('q') ?? '').trim()).replace(/[\\%_]/g, '\\$&')}%`
+/** 휴대폰 검색어. 화면에 010-1234-5678로 보이므로 붙임표를 넣어도 찾는다 */
+export const likeTel = (c: Ctx) => like(c, (q) => (/^[\d\s-]*\d[\d\s-]*$/.test(q) ? q.replace(/[\s-]/g, '') : q))

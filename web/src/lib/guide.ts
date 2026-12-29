@@ -46,7 +46,7 @@ export const GUIDE: GuideTopic[] = [
     cat: '예약', title: '매일 확인할 일', who: '직원',
     summary: '대시보드에서 입금 확인 요청, 환불 대기, 오늘 예약을 차례로 봅니다.',
     steps: [
-      { to: '/admin', text: '강조된 카드가 있는지 봅니다. 카드를 누르면 해당 화면으로 이동합니다.' },
+      { to: '/admin', text: '"지금 처리할 일"에 건수가 있는지 보고, 줄 끝의 버튼을 눌러 해당 화면으로 이동합니다.' },
       { to: '/admin/deposits', text: '[확인 요청] 탭을 비웁니다. 고객이 확정을 기다리고 있는 건입니다.' },
       { to: '/admin/refunds', text: '[환불 대기] 탭에서 송금할 건을 처리합니다.' },
       { to: '/admin/calendar', text: '오늘과 내일의 회의실 예약을 확인합니다.' },

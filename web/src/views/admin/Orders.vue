@@ -2,6 +2,7 @@
 import { reactive, ref } from 'vue'
 import AdminOrder from '../../components/AdminOrder.vue'
 import DataGrid from '../../components/DataGrid.vue'
+import Filter from '../../components/Filter.vue'
 import Modal from '../../components/Modal.vue'
 import Pager from '../../components/Pager.vue'
 import State from '../../components/State.vue'
@@ -14,7 +15,7 @@ import { attempt, toast } from '../../lib/ui'
 const f = reactive({ q: '', status: '', from: '', to: '' })
 const query = ref<Record<string, unknown>>({ type: 'BOOKING' })
 const search = () => { query.value = { type: 'BOOKING', ...f } }
-const { rows, total, size, page, loading, load } = useList('/admin/orders', query)
+const { rows, total, size, page, loading, error, load } = useList('/admin/orders', query)
 const pick = ref(0)
 
 // 직원이 고객 대신 예약
@@ -36,20 +37,19 @@ async function save() {
 <template>
   <div class="page">
     <div class="row between"><h1>예약 목록</h1><button class="btn main" @click="openAdd">대리 예약</button></div>
-    <form class="card cols" @submit.prevent="search">
-      <label class="f">검색<input v-model="f.q" placeholder="고객명, 입금자명, 연락처" /></label>
+    <Filter :count="[f.status, f.from, f.to].filter(Boolean).length" @search="search">
       <label class="f">상태<select v-model="f.status" @change="search"><option value="">전체</option><option value="PENDING">입금 대기</option><option value="CLAIMED">입금 확인 중</option><option value="PAID">확정</option><option value="REFUND_WAIT,REFUNDED">환불</option><option value="CANCELLED,EXPIRED">취소</option></select></label>
       <label class="f">이용일(부터)<input v-model="f.from" type="date" /></label>
       <label class="f">이용일(까지)<input v-model="f.to" type="date" /></label>
-      <button class="btn main go">조회</button>
-    </form>
-    <DataGrid clickable :rows="rows" :loading="loading" :cols="[{ key: 'order_id', name: '주문' }, { key: 'status', name: '상태' }, { key: 'space_name', name: '회의실' }, { key: 'period', name: '이용 시간' }, { key: 'user_name', name: '고객' }, { key: 'depositor_name', name: '입금자명' }, { key: 'amount', name: '금액', align: 'right' }, { key: 'created_at', name: '신청일시' }]" @pick="(r) => (pick = r.order_id)">
+      <template #main><label class="f">검색<input v-model="f.q" placeholder="고객명, 입금자명, 연락처" /></label></template>
+    </Filter>
+    <DataGrid clickable :rows="rows" :loading="loading" :error="error" @retry="load" :cols="[{ key: 'order_id', name: '주문' }, { key: 'status', name: '상태' }, { key: 'space_name', name: '회의실' }, { key: 'period', name: '이용 시간' }, { key: 'user_name', name: '고객' }, { key: 'depositor_name', name: '입금자명' }, { key: 'amount', name: '금액', align: 'right' }, { key: 'created_at', name: '신청일시' }]" @pick="(r) => (pick = r.order_id)">
       <template #status="{ row }"><State :o="row as any" /></template>
       <template #period="{ row }"><span class="num">{{ period(row as any) }}</span></template>
       <template #amount="{ row }">{{ won(row.amount) }}</template>
       <template #created_at="{ row }"><span class="num">{{ ymdhm(row.created_at) }}</span></template>
     </DataGrid>
-    <Pager v-model="page" :total="total" :size="size" />
+    <Pager v-if="!error" v-model="page" :total="total" :size="size" />
     <AdminOrder v-if="pick" :id="pick" @close="pick = 0" @changed="load" />
 
     <Modal v-if="add" title="대리 예약" @close="add = false">
@@ -68,4 +68,3 @@ async function save() {
     </Modal>
   </div>
 </template>
-<style scoped>.go { align-self: end; }</style>

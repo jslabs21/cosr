@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import Icon from './components/Icon.vue'
 import Modal from './components/Modal.vue'
 import { useAuth } from './lib/auth'
 import { ADMIN_MENU } from './lib/menu'
@@ -28,7 +29,7 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
 <template>
   <div :class="{ admin: adminMode }" :style="{ '--top': `${topH}px` }">
     <header ref="topEl" class="top">
-      <button v-if="adminMode" class="burger" :aria-expanded="open" aria-label="메뉴" @click="open = !open">메뉴</button>
+      <button v-if="adminMode" class="burger" :aria-expanded="open" @click="open = !open"><Icon :name="open ? 'close' : 'menu'" />메뉴</button>
       <RouterLink class="brand" :to="adminMode ? '/admin' : '/'">공유오피스</RouterLink>
       <nav v-if="!adminMode" class="cm" aria-label="주 메뉴">
         <RouterLink v-for="m in customerMenu" :key="m.to" :to="m.to">{{ m.name }}</RouterLink>
@@ -36,8 +37,8 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
       <div class="acct">
         <template v-if="auth.user">
           <RouterLink to="/notifications">알림<b v-if="auth.unread" class="n">{{ auth.unread > 99 ? '99+' : auth.unread }}</b></RouterLink>
-          <RouterLink to="/me">{{ auth.user.name }}</RouterLink>
-          <button class="out" @click="logout">로그아웃</button>
+          <RouterLink to="/me" class="own">{{ auth.user.name }}</RouterLink>
+          <button class="own" @click="logout">로그아웃</button>
         </template>
         <RouterLink v-else to="/login">로그인</RouterLink>
       </div>
@@ -49,6 +50,8 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
           <p>{{ g.group }}</p>
           <RouterLink v-for="[to, name] in g.items" :key="to" :to="to">{{ name }}</RouterLink>
         </template>
+        <!-- 휴대폰에서는 상단을 한 줄로 두려고 이름과 로그아웃을 메뉴 안에 둔다 -->
+        <div class="mine"><p>{{ auth.user?.name }}</p><RouterLink to="/me">내 정보</RouterLink><button @click="logout">로그아웃</button></div>
       </nav>
     </aside>
     <div v-if="adminMode && open" class="shade" @click="open = false" />
@@ -67,36 +70,38 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
 </template>
 
 <style scoped>
-.top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 22px; min-height: 58px; padding: env(safe-area-inset-top) 20px 0; background: var(--ink); color: #fff; }
-.top a, .top button { color: #d5dad6; text-decoration: none; background: none; border: 0; padding: 8px 0; cursor: pointer; white-space: nowrap; }
+.top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 24px; min-height: 60px; padding: env(safe-area-inset-top) 20px 0; background: var(--ink); color: #fff; }
+.top a, .top button { display: inline-flex; align-items: center; min-height: 44px; color: #d5dad6; text-decoration: none; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
 .top a:hover, .top button:hover, .top a.router-link-active { color: #fff; }
 .top .brand { color: #fff; font-weight: 700; font-size: 18px; letter-spacing: -.02em; }
 .cm { display: flex; gap: 20px; }
-.cm .router-link-active { font-weight: 600; box-shadow: inset 0 -2px #7fc08f; }
+.cm .router-link-active { font-weight: 600; box-shadow: inset 0 -2px var(--lime); }
 .acct { margin-left: auto; display: flex; gap: 16px; font-size: 14px; }
-.n { margin-left: 5px; padding: 1px 6px; border-radius: 9px; background: #7fc08f; color: var(--ink); font-size: 12px; }
-.burger { display: none; }
-aside { position: fixed; z-index: 15; top: var(--top); bottom: 0; left: 0; width: 200px; padding: 14px 10px calc(24px + env(safe-area-inset-bottom)); overflow-y: auto; background: #fff; border-right: 1px solid var(--line); }
-aside p { padding: 14px 12px 4px; font-size: 13px; color: var(--sub); }
-aside a { display: block; padding: 9px 12px; border-radius: 8px; text-decoration: none; font-weight: 500; }
-aside a:hover { background: var(--bg); }
+.n { margin-left: 4px; padding: 0 6px; border-radius: 10px; background: var(--lime); color: var(--ink); font-size: 12px; }
+.top .burger { display: none; }
+aside { position: fixed; z-index: 15; top: var(--top); bottom: 0; left: 0; width: 200px; padding: 4px 8px calc(8px + env(safe-area-inset-bottom)); overflow-y: auto; background: #fff; border-right: 1px solid var(--line); }
+aside p { padding: 6px 12px 0; font-size: 13px; color: var(--sub); }
+aside a, .mine button { display: flex; align-items: center; width: 100%; min-height: var(--tap); padding: 0 12px; border: 0; border-radius: var(--r); background: none; text-decoration: none; font-weight: 500; cursor: pointer; }
+.mine { display: none; }
+aside a:hover, .mine button:hover { background: var(--bg); }
 aside a.router-link-exact-active { background: var(--soft); color: var(--main-d); font-weight: 700; }
 .admin main { margin-left: 200px; }
 .admin main :deep(.page:not(.narrow)) { width: min(1280px, 100%); }
 .shade { display: none; }
-.toast { inset: auto; margin: 0; border: 0; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); max-width: min(480px, calc(100vw - 32px)); padding: 12px 18px; border-radius: var(--r); background: var(--ink); color: #fff; transform: translateX(-50%); pointer-events: none; }
+.toast { inset: auto; margin: 0; border: 0; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); max-width: min(480px, calc(100vw - 32px)); padding: 12px 16px; border-radius: var(--r); background: var(--ink); color: #fff; transform: translateX(-50%); pointer-events: none; }
 .toast.bad { background: var(--red); }
 @media print {
   .top, aside, .shade, .toast { display: none; }
   .admin main { margin-left: 0; }
 }
 @media (max-width: 760px) {
-  .top { flex-wrap: wrap; gap: 0 14px; padding-inline: 16px; }
-  .cm { order: 3; width: calc(100% + 32px); margin: 0 -16px; padding: 0 16px; gap: 18px; overflow-x: auto; border-top: 1px solid #3a423d; }
+  .top { flex-wrap: wrap; gap: 0 12px; min-height: 52px; padding-inline: 16px; }
+  .cm { order: 3; width: calc(100% + 32px); margin: 0 -16px; padding: 0 16px; gap: 20px; overflow-x: auto; border-top: 1px solid #3a423d; }
+  .admin .own { display: none; } .mine { display: block; margin-top: 8px; border-top: 1px solid var(--line); }
   .acct { gap: 12px; }
-  .burger { display: block; border: 1px solid #59625c !important; border-radius: 8px; padding: 5px 10px !important; }
+  .top .burger { display: inline-flex; gap: 8px; margin-left: -8px; padding: 0 8px; color: #fff; }
   aside { display: none; }
-  aside.open { display: block; width: 230px; }
+  aside.open { display: block; width: 240px; }
   .shade { display: block; position: fixed; inset: var(--top) 0 0; z-index: 14; background: rgb(0 0 0 / .4); }
   .admin main { margin-left: 0; }
 }

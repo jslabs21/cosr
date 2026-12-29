@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import AdminOrder from '../../components/AdminOrder.vue'
+import Icon from '../../components/Icon.vue'
+import Wait from '../../components/Wait.vue'
 import { api } from '../../lib/api'
 import { addDays, todayKst, WEEK, weekday, ymd } from '../../lib/format'
-import { attempt, latestOnly } from '../../lib/ui'
+import { useLoad } from '../../lib/list'
 // 월 달력 + 선택한 날의 회의실별 시간표
 const today = todayKst()
 const month = ref(today.slice(0, 7)), day = ref(today), pick = ref(0)
 const data = ref<{ bookings: any[]; closures: any[] }>({ bookings: [], closures: [] })
 const rooms = ref<any[]>([])
 const days = computed(() => { const first = `${month.value}-01`, s = addDays(first, -weekday(first)); return Array.from({ length: 42 }, (_, i) => addDays(s, i)) })
-const latest = latestOnly()
-const load = () => latest(() => api.get('/admin/calendar', { from: days.value[0], to: days.value[41] }), (r) => { data.value = r })
+const { error, load } = useLoad(async () => {
+  const [cal, sp] = await Promise.all([api.get('/admin/calendar', { from: days.value[0], to: days.value[41] }), api.get('/admin/spaces')])
+  return { cal, sp }
+}, ({ cal, sp }) => { data.value = cal; rooms.value = sp.list.filter((s: any) => s.space_type === 'ROOM' && s.use_yn === 'Y') })
 watch(month, load)
-void load()
-void attempt(async () => { rooms.value = (await api.get('/admin/spaces')).list.filter((s: any) => s.space_type === 'ROOM' && s.use_yn === 'Y') })
 function move(n: number) {
   const [y, m] = month.value.split('-').map(Number), d = new Date(y, m - 1 + n, 1)
   month.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
@@ -31,8 +33,10 @@ const hm = (b: any) => `${b.start_at.slice(11, 16)}~${b.end_at.slice(11, 16) ===
 <template>
   <div class="page">
     <div class="row between"><h1>예약 달력</h1>
-      <div class="row"><button class="btn sm" aria-label="지난달" @click="move(-1)">‹</button><b class="num">{{ month.replace('-', '년 ') }}월</b><button class="btn sm" aria-label="다음 달" @click="move(1)">›</button>
+      <div class="row"><button class="btn sm ic" aria-label="지난달" @click="move(-1)"><Icon name="left" /></button><b class="num">{{ month.replace('-', '년 ') }}월</b><button class="btn sm ic" aria-label="다음 달" @click="move(1)"><Icon name="right" /></button>
         <button class="btn sm" @click="month = today.slice(0, 7); day = today">오늘</button></div></div>
+    <Wait v-if="error" :error="error" :rows="[]" @retry="load" />
+    <template v-else>
     <div class="cal">
       <b v-for="w in WEEK" :key="w">{{ w }}</b>
       <button v-for="d in days" :key="d" :class="{ out: !d.startsWith(month), on: d === day, today: d === today }" :aria-label="`${d} 예약 ${byDay(d).length}건`" @click="day = d">
@@ -47,26 +51,31 @@ const hm = (b: any) => `${b.start_at.slice(11, 16)}~${b.end_at.slice(11, 16) ===
       <div v-for="r in rooms" :key="r.space_id" class="tr"><span>{{ r.name }}</span>
         <div>
           <i v-for="c in data.closures.filter((c) => c.space_id === r.space_id && pos(c.end_at) > pos(c.start_at))" :key="c.closure_id" class="off" :style="bar(c.start_at, c.end_at)" :title="c.reason ?? '휴무'">휴무</i>
-          <button v-for="b in byDay(day).filter((b) => b.space_id === r.space_id)" :key="b.order_id" :class="{ hold: b.res_status === 'HOLD' }" :style="bar(b.start_at, b.end_at)" :title="`${hm(b)} ${b.user_name}`" @click="pick = b.order_id">{{ b.user_name }}</button>
+          <button v-for="b in byDay(day).filter((b) => b.space_id === r.space_id)" :key="b.order_id" :class="{ hold: b.res_status === 'HOLD', one: pos(b.end_at) - pos(b.start_at) < 5 }" :style="bar(b.start_at, b.end_at)" :title="`${hm(b)} ${b.user_name}`" @click="pick = b.order_id">{{ b.user_name }}</button>
         </div></div>
-      <p v-if="!rooms.length" class="sub">NO DATA</p>
+      <p v-if="!rooms.length" class="sub none">NO DATA</p>
     </div></div>
     <p class="sub small">진한 색은 확정, 점선은 입금 확인 전입니다.</p>
+    </template>
     <AdminOrder v-if="pick" :id="pick" @close="pick = 0" @changed="load" />
   </div>
 </template>
 <style scoped>
-.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.cal > b { padding: 8px; text-align: center; font-size: 13px; color: var(--sub); background: #f8f9f7; }
-.cal button { display: flex; flex-direction: column; gap: 3px; min-height: 74px; padding: 7px; border: 0; border-top: 1px solid #eceeeb; background: none; text-align: left; cursor: pointer; }
-.cal button:hover { background: #f7faf7; } .out { opacity: .4; } .cal .on { background: var(--soft); box-shadow: inset 0 0 0 2px var(--main); }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); background: #fff; border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; }
+.cal > b { padding: 8px; text-align: center; font-size: 13px; font-weight: 600; color: var(--sub); background: var(--head); }
+.cal button { display: flex; flex-direction: column; gap: 4px; min-height: 76px; padding: 8px; border: 0; border-top: 1px solid var(--line-2); background: none; text-align: left; cursor: pointer; }
+.cal button:hover { background: var(--hover); } .cal button:focus-visible { outline-offset: -2px; } .out { opacity: .4; } .cal .on { background: var(--soft); box-shadow: inset 0 0 0 2px var(--main); }
 .today span { font-weight: 700; color: var(--main); }
-em, .closed { font-style: normal; font-size: 12px; padding: 0 5px; border-radius: 4px; background: var(--main); color: #fff; align-self: flex-start; white-space: nowrap; } .closed { background: #d9dcd8; color: var(--ink); }
-.scroll { overflow-x: auto; } .tl { min-width: 760px; padding: 12px 16px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
-.tr { display: grid; grid-template-columns: 130px 1fr; align-items: center; border-top: 1px solid #eceeeb; } .tr.head { border: 0; }
-.tr > div { position: relative; height: 44px; background: repeating-linear-gradient(90deg, #e7eae6 0 1px, transparent 1px calc(100% / 24)); } .head > div { height: 24px; background: none; }
+em, .closed { font-style: normal; font-size: 12px; padding: 0 4px; border-radius: var(--r-s); background: var(--main); color: #fff; align-self: flex-start; white-space: nowrap; } .closed { background: var(--line); color: var(--ink); }
+.scroll { overflow-x: auto; background: #fff; border: 1px solid var(--line); border-radius: var(--r-l); }
+.tl { min-width: 1160px; padding: 12px 16px 12px 0; }
+.tr { display: grid; grid-template-columns: 132px 1fr; align-items: center; border-top: 1px solid var(--line-2); } .tr.head { border: 0; }
+.tr > span { position: sticky; left: 0; z-index: 1; align-self: stretch; display: flex; align-items: center; padding: 0 8px 0 16px; background: #fff; } /* 옆으로 밀어도 회의실 이름이 남는다 */
+.tr > div { position: relative; height: 44px; background: repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px calc(100% / 24)); } .head > div { height: 24px; background: none; }
 .head small { position: absolute; color: var(--sub); }
-.tr button, .off { position: absolute; top: 6px; height: 32px; padding: 0 6px; overflow: hidden; border: 0; border-radius: 6px; background: var(--main); color: #fff; font-size: 13px; font-style: normal; white-space: nowrap; text-align: left; }
-.tr button { cursor: pointer; } .tr .hold { background: #fff; color: var(--main-d); border: 1.5px dashed var(--main); } .off { background: #d9dcd8; color: var(--sub); line-height: 32px; }
-@media (max-width: 760px) { .cal button { min-height: 56px; padding: 4px; } em { font-size: 11px; padding: 0 3px; } }
+.tr button, .off { position: absolute; top: 6px; height: 32px; padding: 0 8px; overflow: hidden; border: 0; border-radius: var(--r-s); background: var(--main); color: #fff; font-size: 13px; font-style: normal; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+.tr .one { padding: 0 2px; font-size: 12px; letter-spacing: -.03em; text-align: center; }
+.tr button { cursor: pointer; } .tr .hold { background: #fff; color: var(--main-d); border: 1.5px dashed var(--main); } .off { background: var(--line); color: var(--sub); line-height: 32px; }
+@media (max-width: 760px) { .cal button { min-height: 56px; padding: 4px; } em { font-size: 11px; } .tr { grid-template-columns: 104px 1fr; } .tr > span { font-size: 13px; } }
+.none { padding: 16px; }
 </style>

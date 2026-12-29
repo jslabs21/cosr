@@ -11,7 +11,7 @@ export const router = createRouter({
   history: createWebHistory(),
   scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
   routes: [
-    r('/', '공유오피스', () => import('./views/Home.vue')),
+    r('/', '회의실·월 이용권 예약', () => import('./views/Home.vue')),
     r('/login', '로그인', () => import('./views/Login.vue')),
     r('/signup', '회원가입', () => import('./views/Signup.vue')),
     r('/me', '내 정보', () => import('./views/Me.vue'), 'login'),
@@ -61,4 +61,4 @@ router.beforeEach(async (to) => {
   if (to.meta.need === 'admin' && !auth.isAdmin) return auth.isStaff ? '/admin' : '/'
   if (u && (to.path === '/login' || to.path === '/signup')) return safeNext(to.query.next) ?? (auth.isStaff ? '/admin' : '/')
 })
-router.afterEach((to) => { document.title = `${to.meta.title ?? '공유오피스'} | 공유오피스 예약` })
+router.afterEach((to) => { document.title = `${to.meta.title ? `${to.meta.title} | ` : ''}공유오피스` })

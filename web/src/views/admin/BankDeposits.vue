@@ -11,7 +11,7 @@ import { ask, attempt, latestOnly } from '../../lib/ui'
 /** MG-12 입금내역(공기계): 공기계가 보낸 은행 알림을 주문에 연결하거나 무시한다 */
 const TABS = [['OPEN', '확인 필요'], ['LINKED', '연결됨'], ['NEW', '수집'], ['IGNORED', '무시·출금']]
 const query = ref({ state: 'OPEN' })
-const { rows, total, size, page, loading, load } = useList('/admin/bank-deposits', query)
+const { rows, total, size, page, loading, error, load } = useList('/admin/bank-deposits', query)
 const cur = ref<any>(null), list = ref<any[]>([]), finding = ref(false), q = ref(''), order = ref<any>(null), amount = ref(0), note = ref(''), busy = ref(false)
 const latest = latestOnly()
 const STATUS: Record<string, [string, string]> = { AUTO: ['자동 연결', 'green'], MANUAL: ['직원 연결', 'green'], SUGGEST: ['추천', 'blue'], UNMATCHED: ['미매칭', 'amber'], IGNORED: ['무시', ''], NEW: ['저장만', ''] }
@@ -54,13 +54,13 @@ const ignore = async () => { if (await ask('이 입금을 무시할까요?', '�
   <div class="page">
     <div class="row between"><h1>입금내역(공기계)</h1><button class="btn" @click="load">새로고침</button></div>
     <div class="tabs"><button v-for="[k, n] in TABS" :key="k" :class="{ on: query.state === k }" @click="query.state = k">{{ n }}</button></div>
-    <DataGrid clickable :rows="rows" :loading="loading" :cols="[{ key: 'posted_at', name: '알림일시' }, { key: 'depositor_name', name: '입금자명' }, { key: 'amount', name: '금액', align: 'right' }, { key: 'match_status', name: '상태' }, { key: 'order', name: '신청' }, { key: 'note', name: '사유·메모' }]" @pick="open">
+    <DataGrid clickable :rows="rows" :loading="loading" :error="error" @retry="load" :cols="[{ key: 'posted_at', name: '알림일시' }, { key: 'depositor_name', name: '입금자명' }, { key: 'amount', name: '금액', align: 'right' }, { key: 'match_status', name: '상태' }, { key: 'order', name: '신청' }, { key: 'note', name: '사유·메모' }]" @pick="open">
       <template #posted_at="{ row }"><span class="num">{{ ymdhm(row.posted_at) }}</span></template>
       <template #amount="{ row }"><b>{{ won(row.amount) }}</b></template>
       <template #match_status="{ row }"><span class="badge" :class="STATUS[row.match_status][1]">{{ row.direction === 'OUT' ? '출금' : row.match_status === 'UNMATCHED' && row.direction === 'UNKNOWN' ? '읽지 못함' : STATUS[row.match_status][0] }}</span></template>
       <template #order="{ row }">{{ row.order_id ?? row.suggest_order_id ? `${row.order_id ?? row.suggest_order_id} ${row.user_name}` : '-' }}</template>
     </DataGrid>
-    <Pager v-model="page" :total="total" :size="size" />
+    <Pager v-if="!error" v-model="page" :total="total" :size="size" />
 
     <Modal v-if="cur" title="입금내역" @close="cur = null">
       <dl class="kv">
@@ -96,8 +96,8 @@ const ignore = async () => { if (await ask('이 입금을 무시할까요?', '�
 <style scoped>
 .raw { white-space: pre-wrap; overflow-wrap: anywhere; }
 .q { flex: 1; min-width: 0; }
-.pick { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
-.pick label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.pick { display: grid; gap: 8px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.pick label { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; }
 .pick label:has(:checked) { border-color: var(--main); background: var(--soft); }
 .pick input { width: auto; margin-top: 4px; }
 </style>

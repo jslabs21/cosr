@@ -12,5 +12,5 @@ const src = computed(() => (p.path && !bad.value ? fileUrl(p.path) : p.fallback)
 </template>
 <style scoped>
 img, .none { width: 100%; height: 100%; object-fit: cover; }
-.none { display: grid; place-items: center; min-height: 120px; background: #e6e8e4; color: var(--sub); font-size: 14px; }
+.none { display: grid; place-items: center; min-height: 120px; background: var(--wait); color: var(--sub); font-size: 14px; }
 </style>

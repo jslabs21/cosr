@@ -1,62 +1,84 @@
+/*
+  색·둥글기·간격은 여기서만 정한다. 화면마다 색을 직접 적지 않는다.
+  둥글기: --r-s 6(표시), --r 10(버튼·입력칸), --r-l 14(카드·표). 간격: 4 8 12 16 20 24 32
+*/
 :root {
-  --ink: #1c211e; --sub: #5f6863; --line: #dcdfdb; --bg: #f3f4f1; --card: #fff;
-  --main: #2b6640; --main-d: #1f4e30; --soft: #e6efe7; --red: #b3261e; --amber: #8a5300; --blue: #1f5a94;
-  --r: 10px;
+  --ink: #1c211e; --sub: #5f6863; --bg: #f3f4f1; --card: #fff;
+  --line: #dcdfdb; --line-2: #eceeeb; --field: #8a938d; /* 카드·표 테두리, 표 안쪽 줄, 입력칸·선택 버튼 테두리(흰 배경과 3:1) */
+  --head: #f8f9f7; --hover: #f7faf7; --off: #f0f1ee; --off-ink: #737b76; --wait: #e8eae6;
+  --main: #2b6640; --main-d: #1f4e30; --soft: #e6efe7; --lime: #7fc08f;
+  --red: #b3261e; --amber: #8a5300; --blue: #1f5a94;
+  --red-bg: #fae6e4; --amber-bg: #fbefd6; --blue-bg: #e3edf7; --gray-bg: #ecedea;
+  --r-s: 6px; --r: 10px; --r-l: 14px;
+  --tap: 36px; /* 작은 버튼 높이. 휴대폰에서는 44px */
   color-scheme: light;
 }
+@media (max-width: 760px), (pointer: coarse) { :root { --tap: 44px; } }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 Pretendard, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
 h1, h2, h3, p { margin: 0; }
+h1, h2 { text-wrap: balance; }
 h1 { font-size: 24px; line-height: 1.3; letter-spacing: -.02em; }
 h2 { font-size: 18px; letter-spacing: -.01em; }
 a { color: inherit; }
-img { display: block; max-width: 100%; }
+img, svg { display: block; max-width: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+::selection { background: var(--soft); color: var(--main-d); }
 
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 18px; border: 1px solid var(--line); border-radius: var(--r); background: #fff; font-weight: 600; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: var(--r); background: #fff; font-weight: 600; text-decoration: none; cursor: pointer; white-space: nowrap; }
 .btn:hover { border-color: var(--sub); }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn.main { background: var(--main); border-color: var(--main); color: #fff; }
 .btn.main:hover { background: var(--main-d); }
 .btn.danger { color: var(--red); border-color: #e3bdb9; }
-.btn.sm { min-height: 34px; padding: 0 12px; font-size: 14px; border-radius: 8px; }
+.btn.sm { min-height: var(--tap); padding: 0 12px; font-size: 14px; }
+.btn.ic { width: var(--tap); padding: 0; }
 .btn.wide { width: 100%; }
 
-label.f { display: grid; gap: 6px; font-weight: 600; font-size: 14px; min-width: 0; }
+label.f { display: grid; gap: 8px; font-weight: 600; font-size: 14px; min-width: 0; }
 label.f > small { font-weight: 400; color: var(--sub); }
-input:not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea { width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid #c4c9c4; border-radius: 8px; background: #fff; font-size: 16px; font-weight: 400; }
+input:not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--field); border-radius: var(--r); background: #fff; font-size: 16px; font-weight: 400; }
 textarea { min-height: 120px; resize: vertical; }
-input:disabled, select:disabled { background: var(--bg); color: var(--sub); opacity: 1; }
+input:disabled, select:disabled { background: var(--bg); border-color: var(--line); color: var(--sub); opacity: 1; }
 input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--main); }
-label.ck { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; }
+label.ck { display: inline-flex; align-items: center; gap: 8px; min-height: var(--tap); }
 
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-l); padding: 20px; }
 .stack { display: grid; gap: 16px; align-content: start; }
-.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .row.end { justify-content: flex-end; }
 .row.between { justify-content: space-between; }
-.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 16px; }
 .sub { color: var(--sub); }
 .small { font-size: 13px; }
 .num { font-variant-numeric: tabular-nums; }
 .pre { white-space: pre-wrap; }
-.warn { background: #fdf4e3; border: 1px solid #efd9ad; color: #5f3b00; border-radius: var(--r); padding: 12px 14px; }
+.warn { background: #fdf4e3; border: 1px solid #efd9ad; color: #5f3b00; border-radius: var(--r); padding: 12px 16px; }
+.more-link { display: inline-flex; align-items: center; min-height: var(--tap); color: var(--main); font-weight: 600; text-underline-offset: 4px; }
 
 .page { width: min(1080px, 100%); margin: 0 auto; padding: 24px 20px calc(48px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .page.narrow { width: min(520px, 100%); }
 
-dl.kv { display: grid; grid-template-columns: minmax(84px, auto) minmax(0, 1fr); gap: 10px 18px; margin: 0; }
+dl.kv { display: grid; grid-template-columns: minmax(84px, auto) minmax(0, 1fr); gap: 8px 20px; margin: 0; }
 dl.kv dt { color: var(--sub); }
 dl.kv dd { margin: 0; font-weight: 500; }
 
-.badge { display: inline-block; padding: 2px 9px; border-radius: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; background: #ecedea; color: var(--sub); }
+.badge { display: inline-block; padding: 2px 8px; border-radius: var(--r-s); font-size: 13px; font-weight: 600; white-space: nowrap; background: var(--gray-bg); color: var(--sub); }
 .badge.green { background: var(--soft); color: var(--main-d); }
-.badge.amber { background: #fbefd6; color: var(--amber); }
-.badge.blue { background: #e3edf7; color: var(--blue); }
-.badge.red { background: #fae6e4; color: var(--red); }
+.badge.amber { background: var(--amber-bg); color: var(--amber); }
+.badge.blue { background: var(--blue-bg); color: var(--blue); }
+.badge.red { background: var(--red-bg); color: var(--red); }
 
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; }
-.tabs button { border: 0; background: none; padding: 10px 14px; white-space: nowrap; color: var(--sub); font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; }
+.tabs button { min-height: 44px; border: 0; background: none; padding: 8px 16px; white-space: nowrap; color: var(--sub); font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; }
 .tabs button.on { color: var(--ink); border-color: var(--main); }
-@media (prefers-reduced-motion: no-preference) { .btn, .tabs button { transition: background .15s, border-color .15s; } }
+
+/* 누르면 바로 그 시간으로 예약하는 버튼 (첫 화면, 회의실 목록) */
+.slot { display: inline-grid; place-items: center; min-width: 64px; min-height: var(--tap); padding: 0 8px; border: 1px solid var(--field); border-radius: var(--r); background: #fff; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; text-decoration: none; }
+.slot:hover { border-color: var(--main); background: var(--soft); }
+.slot.etc { border-color: transparent; background: none; color: var(--main); }
+.slot.etc:hover { text-decoration: underline; text-underline-offset: 4px; }
+
+@media (max-width: 760px) { .page { padding-inline: 16px; } .card { padding: 16px; } }
+@media (prefers-reduced-motion: no-preference) { .btn, .slot, .tabs button { transition: background .15s, border-color .15s; } }

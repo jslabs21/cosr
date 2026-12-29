@@ -335,6 +335,17 @@ describe('회의실 예약', () => {
     const room = { branch_id: 1, space_type: 'ROOM', name: '무료', capacity: 1, hourly_price: 1000, day_price: 1000, sort_no: 0 }
     for (const o of [{ hourly_price: 0 }, { day_price: 0 }]) expect((await t.call(admin, 'POST', '/api/admin/spaces', { ...room, ...o })).status).toBe(400)
   })
+  test('회의실 목록은 예약할 수 있는 시작 시각을 알려 준다', async () => {
+    const free = async () => (await t.call(null, 'GET', '/api/rooms?date=2027-01-07')).body.list.find((r: any) => r.space_id === 1).free
+    expect(await free()).toEqual(Array.from({ length: 24 }, (_, h) => h))
+    const r = await book(a, { start_hour: 10, hours: 2 })
+    expect(r.status).toBe(201)
+    await t.call(admin, 'PUT', '/api/admin/settings', { OPEN_TIME: '09:00', CLOSE_TIME: '13:00' })
+    expect(await free()).toEqual([9, 12])
+    // 목록과 상세가 같은 답을 준다
+    const h = (await t.call(null, 'GET', '/api/rooms/1?date=2027-01-07')).body.hours
+    expect(h.filter((x: any) => x.state === 'FREE').map((x: any) => x.hour)).toEqual(await free())
+  })
   test('1일권은 14시 시작까지, 자정까지 잠금', async () => {
     const h = (await t.call(null, 'GET', '/api/rooms/1?date=2027-01-07')).body.hours
     expect(h[14].day_ok).toBe(true)
@@ -412,6 +423,18 @@ describe('입금과 자동취소', () => {
     expect(await t.val('SELECT status FROM bookings')).toBe('CONFIRMED')
     expect(await t.val(`SELECT count(*) FROM audit_logs WHERE action = '입금확인'`)).toBe(1)
     expect(await t.val(`SELECT count(*) FROM notifications WHERE noti_type = 'CONFIRMED'`)).toBe(1)
+  })
+  test('대시보드는 가장 오래된 입금 확인 요청을 알려 주고, 예약 목록은 붙임표 있는 번호로도 찾음', async () => {
+    const sum = async () => (await t.call(staff, 'GET', '/api/admin/dashboard')).body.summary
+    expect(await sum()).toMatchObject({ claimed: 0, claimed_oldest: null, refund_oldest: null })
+    for (const h of [10, 14]) {
+      const id = (await book(a, { start_hour: h, hours: 1 })).body.order_id
+      await t.call(a, 'POST', `/api/my/orders/${id}/claim`)
+      setNow('2027-01-05 09:10:00')
+    }
+    expect(await sum()).toMatchObject({ claimed: 2, claimed_oldest: '2027-01-05 08:30:00' })
+    const found = async (q: string) => (await t.call(staff, 'GET', `/api/admin/orders?q=${encodeURIComponent(q)}`)).body.total
+    expect([await found('01000000000'), await found('010-0000-0000'), await found('010-9999-0000')]).toEqual([2, 2, 0])
   })
   test('하루 넘게 확인하지 않은 입금 요청은 매일 9시에 직원에게 한 번 알리고 취소하지 않음', async () => {
     const claim = async (o = {}) => { const id = (await book(a, o)).body.order_id; await t.call(a, 'POST', `/api/my/orders/${id}/claim`); return id as number }

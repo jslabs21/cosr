@@ -30,8 +30,9 @@ pub.get('/rooms', async (c) => {
   const promo = await activePromo(db, today())
   const rooms = await all<Space>(db, `SELECT s.* FROM spaces s JOIN branches b ON b.branch_id = s.branch_id
     WHERE s.space_type = 'ROOM' AND s.use_yn = 'Y' AND b.use_yn = 'Y' ORDER BY s.sort_no, s.space_id`)
+  // free: 예약할 수 있는 시작 시각(0~23)
   const list = await Promise.all(rooms.map(async (r) => ({
-    ...roomView(r, promo), free_hours: (await dayHours(db, r.space_id, date)).filter((h) => h === 'FREE').length,
+    ...roomView(r, promo), free: (await dayHours(db, r.space_id, date)).flatMap((s, h) => (s === 'FREE' ? [h] : [])),
   })))
   return c.json({ date, promo, list })
 })

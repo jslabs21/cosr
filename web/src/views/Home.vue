@@ -1,20 +1,39 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import PopupLayer, { type Popup } from '../components/PopupLayer.vue'
 import Price, { type PriceInfo } from '../components/Price.vue'
+import PromoLine from '../components/PromoLine.vue'
+import RoomFind, { type Find } from '../components/RoomFind.vue'
+import RoomRows, { type Room } from '../components/RoomRows.vue'
+import Wait from '../components/Wait.vue'
 import { api } from '../lib/api'
-import { attempt } from '../lib/ui'
+import { addDays, MAX_AHEAD, todayKst, ymd } from '../lib/format'
+import { useLoad } from '../lib/list'
 
-const home = ref<{ popups: Popup[]; promo: { name: string; discount_rate: number; end_date: string | null } | null }>()
-const rooms = ref<{ hour: PriceInfo; day: PriceInfo | null }[]>([])
-const seats = ref<{ price: PriceInfo }[]>([])
-const cheapest = (l: (PriceInfo | null)[]) => l.filter((x): x is PriceInfo => !!x).sort((a, b) => a.amount - b.amount)[0]
+interface Seat { grade_id: number; grade_name: string; capacity: number; price: PriceInfo; taken: number }
+const router = useRouter(), today = todayKst()
+const home = ref<{ popups: Popup[]; promo: { name: string; end_date: string | null } | null }>()
+const rooms = ref<{ date: string; list: Room[] }>(), seats = ref<Seat[]>([])
+const { error, load } = useLoad(async () => {
+  const [h, r, s] = await Promise.all([api.get('/home'), api.get('/rooms', { date: today }), api.get('/seats')])
+  // 밤늦게는 오늘 남은 시간이 없으므로 내일을 보여준다
+  const open = r.list.some((x: Room) => x.free.length) ? r : await api.get('/rooms', { date: addDays(today, 1) })
+  return { h, r: open, s }
+}, ({ h, r, s }) => { home.value = h; rooms.value = r; seats.value = s.list; if (date.value === today) date.value = r.date })
 
-void attempt(async () => {
-  const [h, r, s] = await Promise.all([api.get('/home'), api.get('/rooms'), api.get('/seats')])
-  home.value = h
-  rooms.value = r.list
-  seats.value = s.list
+const date = ref(today), find = ref<Find>({ from: '', people: '' })
+const go = () => router.push({ path: '/rooms', query: { date: date.value, ...(find.value.from === '' ? {} : { from: find.value.from }), ...(find.value.people === '' ? {} : { people: find.value.people }) } })
+
+/** 등급별 가장 싼 요금과 남은 자리 */
+const grades = computed(() => {
+  const m = new Map<number, { id: number; name: string; capacity: number; price: PriceInfo; left: number }>()
+  for (const s of seats.value) {
+    const g = m.get(s.grade_id) ?? { id: s.grade_id, name: s.grade_name, capacity: s.capacity, price: s.price, left: 0 }
+    if (!s.taken) g.left++
+    m.set(s.grade_id, g)
+  }
+  return [...m.values()]
 })
 </script>
 
@@ -22,47 +41,55 @@ void attempt(async () => {
   <div>
     <section class="hero">
       <img src="/img/lounge.webp" alt="긴 테이블과 화분, 개별 책상이 있는 공유오피스 라운지" />
-      <div class="txt">
-        <h1>회의실은 1시간부터,<br />내 자리는 한 달부터</h1>
-        <p>빈 시간을 확인하고 바로 예약하세요.</p>
-        <div class="row">
-          <RouterLink class="btn main" to="/rooms">회의실 예약</RouterLink>
-          <RouterLink class="btn" to="/seats">월 이용권 보기</RouterLink>
+      <form class="find" @submit.prevent="go">
+        <h1>회의실은 1시간부터, 내 자리는 한 달부터</h1>
+        <div class="fields">
+          <label class="f d">이용일<input v-model="date" type="date" :min="today" :max="addDays(today, MAX_AHEAD)" required /></label>
+          <RoomFind v-model="find" />
+          <button class="btn main">빈 회의실 보기</button>
         </div>
-      </div>
+      </form>
     </section>
     <div class="page">
-      <p v-if="home?.promo" class="promo"><b>{{ home.promo.name }}</b> 지금 신청하면 모든 상품 {{ home.promo.discount_rate }}% 할인<span v-if="home.promo.end_date"> ({{ home.promo.end_date }}까지)</span></p>
-      <div class="two">
-        <RouterLink to="/rooms" class="card item">
-          <h2>회의실</h2>
-          <p class="sub">정시부터 1시간 단위로 예약합니다. 오래 쓴다면 자정까지 쓰는 1일권이 더 저렴합니다.</p>
-          <dl class="kv">
-            <template v-if="cheapest(rooms.map((r) => r.hour))"><dt>시간제</dt><dd><Price :p="cheapest(rooms.map((r) => r.hour))!" unit="1시간" /></dd></template>
-            <template v-if="cheapest(rooms.map((r) => r.day))"><dt>1일권</dt><dd><Price :p="cheapest(rooms.map((r) => r.day))!" unit="자정까지" /></dd></template>
-          </dl>
-        </RouterLink>
-        <RouterLink to="/seats" class="card item">
-          <h2>월 이용권</h2>
-          <p class="sub">지정 좌석이나 2인 개인실을 기간 동안 혼자 사용합니다. 자리는 직접 고릅니다.</p>
-          <dl class="kv">
-            <template v-if="cheapest(seats.map((r) => r.price))"><dt>1개월</dt><dd><Price :p="cheapest(seats.map((r) => r.price))!" unit="부터" /></dd></template>
-          </dl>
-        </RouterLink>
-      </div>
+      <PromoLine :promo="home?.promo" />
+      <Wait v-if="error || !rooms" :error="error" :rows="[28, 240, 28, 160]" @retry="load" />
+      <template v-else>
+        <section v-if="rooms.list.length">
+          <div class="row between"><h2>{{ rooms.date === today ? '오늘' : '내일' }} 비어 있는 회의실</h2><span class="sub num">{{ ymd(rooms.date) }}</span></div>
+          <RoomRows :rooms="rooms.list" :date="rooms.date" :max="6" />
+        </section>
+        <section v-if="grades.length">
+          <div class="row between"><h2>월 이용권</h2><RouterLink class="more-link" to="/seats">자리 고르기</RouterLink></div>
+          <ul class="grades">
+            <li v-for="g in grades" :key="g.id"><RouterLink to="/seats">
+              <span><b>{{ g.name }}</b><small class="sub">{{ g.capacity }}인</small></span>
+              <span :class="g.left ? 'left' : 'sub'">{{ g.left ? `오늘부터 가능한 자리 ${g.left}개` : '오늘은 빈자리 없음' }}</span>
+              <Price :p="g.price" unit="1개월" />
+            </RouterLink></li>
+          </ul>
+        </section>
+      </template>
     </div>
     <PopupLayer v-if="home" :popups="home.popups" />
   </div>
 </template>
 
 <style scoped>
-.hero { position: relative; background: var(--ink); }
-.hero img { width: 100%; height: clamp(300px, 46vw, 520px); object-fit: cover; }
-.txt { position: absolute; left: max(20px, calc(50% - 520px)); bottom: 36px; display: grid; gap: 12px; padding: 24px 28px; border-radius: 14px; background: rgb(255 255 255 / .94); }
-.txt h1 { font-size: clamp(24px, 3.4vw, 36px); }
-.promo { padding: 14px 18px; border-radius: var(--r); background: var(--main); color: #fff; }
-.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
-.item { display: grid; gap: 12px; align-content: start; text-decoration: none; }
-.item:hover { border-color: var(--main); }
-@media (max-width: 640px) { .hero img { height: 230px; } .txt { position: static; border-radius: 0; background: #fff; padding: 22px 20px; } }
+.hero { --over: 56px; position: relative; margin-bottom: var(--over); }
+.hero img { width: 100%; height: clamp(300px, 34vw, 460px); object-fit: cover; background: var(--wait); }
+.find { position: absolute; left: 50%; bottom: calc(var(--over) * -1); transform: translateX(-50%); width: min(1040px, 100% - 40px); display: grid; gap: 20px; padding: 24px; border: 1px solid var(--line); border-radius: var(--r-l); background: #fff; }
+.find h1 { font-size: clamp(24px, 3vw, 32px); }
+.fields { display: grid; grid-template-columns: 1.2fr 1fr 1fr auto; gap: 12px; align-items: end; } .fields .btn { padding-inline: 24px; }
+section > .row { margin-bottom: 12px; }
+.page { gap: 24px; }
+.grades { margin: 0; padding: 0; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; }
+.grades li + li { border-top: 1px solid var(--line-2); }
+.grades a { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 2.2fr) auto; gap: 8px 24px; align-items: center; padding: 16px 20px; text-decoration: none; } .grades a:hover { background: var(--hover); }
+.grades b { margin-right: 8px; font-size: 16px; } .grades a > :nth-child(2), small { font-size: 14px; } .left { color: var(--main); font-weight: 600; }
+@media (max-width: 760px) {
+  .hero { margin: 0; background: #fff; border-bottom: 1px solid var(--line); } .hero img { height: 200px; }
+  .find { position: static; transform: none; width: 100%; padding: 20px 16px; gap: 16px; border: 0; border-radius: 0; }
+  .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } .d, .fields .btn { grid-column: 1 / -1; }
+  .grades a { grid-template-columns: minmax(0, 1fr) auto; padding: 16px; } .grades a > :nth-child(2) { order: 3; grid-column: 1 / -1; }
+}
 </style>

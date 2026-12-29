@@ -1,43 +1,39 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DateNav from '../components/DateNav.vue'
-import Photo from '../components/Photo.vue'
-import Price from '../components/Price.vue'
+import PromoLine from '../components/PromoLine.vue'
+import RoomFind, { type Find } from '../components/RoomFind.vue'
+import RoomRows, { type Room } from '../components/RoomRows.vue'
+import Wait from '../components/Wait.vue'
 import { api } from '../lib/api'
-import { todayKst } from '../lib/format'
-import { latestOnly } from '../lib/ui'
+import { pickDay } from '../lib/format'
+import { useLoad } from '../lib/list'
 const route = useRoute(), router = useRouter()
-const date = ref(String(route.query.date ?? todayKst()))
-const list = ref<any[]>(), promo = ref<any>()
-const latest = latestOnly()
-const load = () => latest(() => api.get('/rooms', { date: date.value }), (r) => { list.value = r.list; promo.value = r.promo })
-watch(date, () => { void router.replace({ query: { date: date.value } }); void load() })
-void load()
+const num = (v: unknown, min: number, max: number) => { const n = Number(v); return v && Number.isInteger(n) && n >= min && n <= max ? n : '' }
+const date = ref(pickDay(route.query.date)), find = ref<Find>({ from: num(route.query.from, 0, 23), people: num(route.query.people, 1, 20) })
+const d = ref<{ date: string; promo: any; list: Room[] }>()
+const { error, load } = useLoad(() => api.get('/rooms', { date: date.value }), (r) => { d.value = r })
+watch(date, load)
+watch([date, find], () => router.replace({ query: { date: date.value, ...(find.value.from === '' ? {} : { from: find.value.from }), ...(find.value.people === '' ? {} : { people: find.value.people }) } }), { deep: true })
+const list = computed(() => (d.value?.list ?? []).filter((r) => (find.value.people === '' || r.capacity >= find.value.people) && (find.value.from === '' || r.free.some((h) => h >= +find.value.from))))
 </script>
 <template>
   <div class="page">
-    <div class="row between"><h1>회의실</h1><DateNav v-model="date" /></div>
-    <p v-if="promo" class="badge green tag">{{ promo.name }} 적용가</p>
-    <p v-if="list && !list.length" class="card sub">NO DATA</p>
-    <div class="grid">
-      <RouterLink v-for="r in list" :key="r.space_id" :to="{ path: `/rooms/${r.space_id}`, query: { date } }" class="card room">
-        <div class="ph"><Photo :path="r.image_path" :alt="r.name" /></div>
-        <div class="in">
-          <h2>{{ r.name }}</h2>
-          <p class="sub">최대 {{ r.capacity }}명<template v-if="r.description">, {{ r.description }}</template></p>
-          <p><Price :p="r.hour" unit="1시간" /></p>
-          <p v-if="r.day"><Price :p="r.day" unit="1일권" /></p>
-          <p :class="r.free_hours ? 'free' : 'sub'">{{ r.free_hours ? `예약 가능 ${r.free_hours}시간` : '예약 마감' }}</p>
-        </div>
-      </RouterLink>
+    <h1>회의실</h1>
+    <div class="card find">
+      <div class="f">이용일<DateNav v-model="date" /></div>
+      <RoomFind v-model="find" />
     </div>
+    <PromoLine :promo="d?.promo" />
+    <Wait v-if="error || !d" :error="error" :rows="[104, 104, 104]" @retry="load" />
+    <RoomRows v-else-if="list.length" photo :rooms="list" :date="d.date" :from="+find.from" :max="11" />
+    <p v-else class="card sub none">NO DATA</p>
   </div>
 </template>
 <style scoped>
-.tag { justify-self: start; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; }
-.room { padding: 0; overflow: hidden; text-decoration: none; } .room:hover { border-color: var(--main); }
-.ph { aspect-ratio: 16 / 9; } .in { display: grid; gap: 6px; padding: 16px 18px 18px; }
-.free { color: var(--main); font-weight: 600; }
+.find { display: flex; flex-wrap: wrap; gap: 16px 20px; align-items: end; } .find > :deep(label) { flex: 0 1 160px; }
+.f { display: grid; gap: 8px; font-weight: 600; font-size: 14px; }
+.none { padding: 44px 16px; text-align: center; }
+@media (max-width: 760px) { .find { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } div.f { grid-column: 1 / -1; } }
 </style>

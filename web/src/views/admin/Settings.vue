@@ -2,18 +2,17 @@
 import { ref } from 'vue'
 import DataGrid from '../../components/DataGrid.vue'
 import Modal from '../../components/Modal.vue'
+import Wait from '../../components/Wait.vue'
 import { api } from '../../lib/api'
 import { won } from '../../lib/format'
-import { useList, useYn } from '../../lib/list'
+import { useList, useLoad, useYn } from '../../lib/list'
 import { attempt } from '../../lib/ui'
 const tab = ref<'price' | 'set'>('price')
-const products = useList('/admin/products'), grades = ref<any[]>([]), s = ref<Record<string, string>>({})
+const products = useList('/admin/products'), s = ref<Record<string, string>>({})
 const g = ref<any>(null), p = ref<any>(null)
-const loadGrades = () => attempt(async () => { grades.value = (await api.get('/admin/spaces')).grades })
+const grades = ref<any[]>([]), gradeList = useLoad(() => api.get('/admin/spaces'), (r) => { grades.value = r.grades }), loadGrades = gradeList.load
 let saved: Record<string, string> = {}
-const loadSet = () => attempt(async () => { saved = Object.fromEntries((await api.get('/admin/settings')).list.map((r: any) => [r.setting_key, r.setting_value])); s.value = { ...saved } })
-void loadGrades()
-void loadSet()
+const { loading: setLoading, error: setError, load: loadSet } = useLoad(() => api.get('/admin/settings'), (r) => { saved = Object.fromEntries(r.list.map((x: any) => [x.setting_key, x.setting_value])); s.value = { ...saved } })
 async function saveGrade() { const b = g.value; if (await attempt(() => (b.grade_id ? api.put(`/admin/grades/${b.grade_id}`, b) : api.post('/admin/grades', b)), '저장했습니다.')) { g.value = null; await Promise.all([loadGrades(), products.load()]) } }
 async function saveProduct() { const b = p.value; if (await attempt(() => (b.product_id ? api.put(`/admin/products/${b.product_id}`, b) : api.post('/admin/products', b)), '저장했습니다.')) { p.value = null; await products.load() } }
 // v-model.number가 아닌 number 입력도 숫자로 바뀔 수 있어 문자열로 맞춘다
@@ -28,14 +27,15 @@ const HOURS = Array.from({ length: 25 }, (_, h) => `${String(h).padStart(2, '0')
     <div class="tabs"><button :class="{ on: tab === 'price' }" @click="tab = 'price'">월 이용권 요금</button><button :class="{ on: tab === 'set' }" @click="tab = 'set'">운영 설정</button></div>
     <template v-if="tab === 'price'">
       <div class="row between"><h2>좌석 등급</h2><button class="btn" @click="g = { name: '', sort_no: grades.length + 1, use_yn: 'Y' }">등급 등록</button></div>
-      <DataGrid clickable :rows="grades" :cols="[{ key: 'name', name: '등급' }, { key: 'sort_no', name: '순서', align: 'right' }]" @pick="(r) => (g = { ...r })" />
+      <DataGrid clickable :rows="gradeList.error.value ? [] : grades" :loading="gradeList.loading.value" :error="gradeList.error.value" @retry="loadGrades" :cols="[{ key: 'name', name: '등급' }, { key: 'sort_no', name: '순서', align: 'right' }]" @pick="(r) => (g = { ...r })" />
       <div class="row between"><h2>등급별 요금</h2><button class="btn" :disabled="!grades.length" @click="p = { grade_id: grades[0].grade_id, name: '', months: 1, price: 0, use_yn: 'Y' }">요금 등록</button></div>
-      <DataGrid clickable :rows="products.rows.value" :loading="products.loading.value" :cols="[{ key: 'grade_name', name: '등급' }, { key: 'name', name: '상품명' }, { key: 'months', name: '개월수', align: 'right' }, { key: 'price', name: '요금', align: 'right' }, { key: 'use_yn', name: '판매' }]" @pick="(r) => (p = { ...r })">
+      <DataGrid clickable :rows="products.rows.value" :loading="products.loading.value" :error="products.error.value" @retry="products.load" :cols="[{ key: 'grade_name', name: '등급' }, { key: 'name', name: '상품명' }, { key: 'months', name: '개월수', align: 'right' }, { key: 'price', name: '요금', align: 'right' }, { key: 'use_yn', name: '판매' }]" @pick="(r) => (p = { ...r })">
         <template #price="{ row }">{{ won(row.price) }}</template>
         <template #use_yn="{ row }"><span class="badge" :class="{ green: row.use_yn === 'Y' }">{{ useYn(row.use_yn) }}</span></template>
       </DataGrid>
       <p class="sub small">회의실 요금은 공간 관리에서 회의실마다 정합니다.</p>
     </template>
+    <Wait v-else-if="setError || (setLoading && !s.OPEN_TIME)" :error="setError" :rows="[160, 160, 160]" @retry="loadSet" />
     <form v-else class="stack" @submit.prevent="saveSet">
       <section class="card stack"><h2>입금 계좌</h2><p v-if="!s.BANK_ACCOUNT" class="warn">계좌번호를 저장해야 고객이 예약할 수 있습니다.</p>
         <div class="cols"><label class="f">은행<input v-model="s.BANK_NAME" maxlength="30" /></label><label class="f">계좌번호<input v-model="s.BANK_ACCOUNT" pattern="[0-9\-]*" maxlength="30" /></label><label class="f">예금주<input v-model="s.BANK_HOLDER" maxlength="30" /></label></div></section>

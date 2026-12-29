@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { api } from '../lib/api'
-import { period, won, ymdhm } from '../lib/format'
+import { period, tel, won, ymdhm } from '../lib/format'
 import { ask, attempt } from '../lib/ui'
 import Modal from './Modal.vue'
 import State from './State.vue'
@@ -40,7 +40,7 @@ const submit = () => mode.value === 'cancel'
     <template v-if="o">
       <dl class="kv">
         <dt>상태</dt><dd><State :o="o" /></dd>
-        <dt>고객</dt><dd>{{ o.user_name }} <span class="num sub">{{ o.user_phone }}</span></dd>
+        <dt>고객</dt><dd>{{ o.user_name }} <span class="num sub">{{ tel(o.user_phone) }}</span></dd>
         <dt>공간</dt><dd>{{ o.space_name }}<template v-if="o.product_name"> ({{ o.product_name }})</template></dd>
         <dt>이용</dt><dd class="num">{{ period(o) }}</dd>
         <dt>입금자명</dt><dd>{{ o.depositor_name }}</dd>

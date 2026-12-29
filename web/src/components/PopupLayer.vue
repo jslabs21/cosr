@@ -42,4 +42,4 @@ function go(url: string) {
     </div>
   </Modal>
 </template>
-<style scoped>img { width: 100%; border-radius: 8px; }</style>
+<style scoped>img { width: 100%; border-radius: var(--r); }</style>

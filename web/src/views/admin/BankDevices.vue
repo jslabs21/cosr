@@ -4,12 +4,12 @@ import DataGrid from '../../components/DataGrid.vue'
 import Modal from '../../components/Modal.vue'
 import { api } from '../../lib/api'
 import { ymdhm } from '../../lib/format'
+import { useLoad } from '../../lib/list'
 import { ask, attempt } from '../../lib/ui'
 /** AD-05 공기계 관리: 상태 확인, 토큰 발급·폐기 */
-const d = ref<any>({ list: [], mode: 'OFF', alert_min: 30 }), loading = ref(true), name = ref<string | null>(null), token = ref(''), busy = ref(false)
+const d = ref<any>({ list: [], mode: 'OFF', alert_min: 30 }), name = ref<string | null>(null), token = ref(''), busy = ref(false)
 const MODE: Record<string, string> = { OFF: '끔', CAPTURE: '수집만', SHADOW: '맞추기만', LIVE: '자동 확정' }
-async function load() { loading.value = true; await attempt(async () => { d.value = await api.get('/admin/bank-devices') }); loading.value = false }
-void load()
+const { loading, error, load } = useLoad(() => api.get('/admin/bank-devices'), (r) => { d.value = r })
 async function add() {
   busy.value = true
   if (await attempt(async () => { token.value = (await api.post('/admin/bank-devices', { name: name.value })).token })) { name.value = null; await load() }
@@ -31,7 +31,7 @@ function state(r: any): [string, string] {
   <div class="page">
     <div class="row between"><h1>공기계 관리</h1><div class="row"><button class="btn" @click="load">새로고침</button><button class="btn main" @click="name = ''">공기계 등록</button></div></div>
     <p class="sub">현재 동작: <b>{{ MODE[d.mode] }}</b>. {{ d.alert_min }}분 넘게 신호가 없으면 끊김으로 보고 직원에게 알립니다. <RouterLink to="/admin/settings">요금·운영 설정</RouterLink>에서 바꿀 수 있습니다.</p>
-    <DataGrid :rows="d.list" :loading="loading" :cols="[{ key: 'name', name: '기기' }, { key: 'state', name: '상태' }, { key: 'last_beat_at', name: '마지막 신호' }, { key: 'last_event_at', name: '마지막 입금 알림' }, { key: 'battery', name: '배터리', align: 'right' }, { key: 'queue_cnt', name: '전송 대기', align: 'right' }, { key: 'bank_noti_cnt', name: '남은 은행 알림', align: 'right' }, { key: 'selftest_ok_at', name: '자가 점검' }, { key: 'app_ver', name: '앱' }, { key: 'token_tail', name: '토큰 끝자리' }, { key: 'act', name: '' }]">
+    <DataGrid :rows="error ? [] : d.list" :loading="loading" :error="error" @retry="load" :cols="[{ key: 'name', name: '기기' }, { key: 'state', name: '상태' }, { key: 'last_beat_at', name: '마지막 신호' }, { key: 'last_event_at', name: '마지막 입금 알림' }, { key: 'battery', name: '배터리', align: 'right' }, { key: 'queue_cnt', name: '전송 대기', align: 'right' }, { key: 'bank_noti_cnt', name: '남은 은행 알림', align: 'right' }, { key: 'selftest_ok_at', name: '자가 점검' }, { key: 'app_ver', name: '앱' }, { key: 'token_tail', name: '토큰 끝자리' }, { key: 'act', name: '' }]">
       <template #state="{ row }"><span class="badge" :class="state(row)[1]">{{ state(row)[0] }}</span></template>
       <template #last_beat_at="{ row }"><span class="num">{{ ymdhm(row.last_beat_at) }}</span></template>
       <template #last_event_at="{ row }"><span class="num">{{ ymdhm(row.last_event_at) }}</span></template>
@@ -47,4 +47,4 @@ function state(r: any): [string, string] {
     </Modal>
   </div>
 </template>
-<style scoped>.tk { padding: 14px; border-radius: 8px; background: var(--bg); font: 600 15px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }</style>
+<style scoped>.tk { padding: 16px; border-radius: var(--r); background: var(--bg); font: 600 15px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }</style>

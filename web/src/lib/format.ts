@@ -11,11 +11,20 @@ export function addDays(d: string, n: number): string {
   const x = new Date(y, m - 1, day + n)
   return `${x.getFullYear()}-${p2(x.getMonth() + 1)}-${p2(x.getDate())}`
 }
+/** 예약 가능한 마지막 날(오늘부터 90일, 서버의 MAX_AHEAD_DAYS와 같음) */
+export const MAX_AHEAD = 90
+/** 주소의 날짜. 형식이 다르거나 예약할 수 없는 날이면 오늘 */
+export function pickDay(v: unknown): string {
+  const day = todayKst()
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && addDays(v, 0) === v && v >= day && v <= addDays(day, MAX_AHEAD) ? v : day
+}
 export const weekday = (d: string) => { const [y, m, day] = parts(d); return new Date(y, m - 1, day).getDay() }
 export const WEEK = ['일', '월', '화', '수', '목', '금', '토']
 
 export const won = (n: number | null | undefined) => (n === null || n === undefined ? '-' : `${n.toLocaleString('ko-KR')}원`)
 export const ymd = (s?: string | null) => (s ? `${s.slice(0, 10)} (${WEEK[weekday(s)]})` : '-')
+/** 01012345678 → 010-1234-5678. 저장 값은 숫자 그대로 */
+export const tel = (s?: string | null) => (s ? s.replace(/^(02|0\d{2})(\d{3,4})(\d{4})$/, '$1-$2-$3') : '-')
 export const ymdhm = (s?: string | null) => (s ? s.slice(0, 16) : '-')
 
 export interface OrderLike { order_type: string; start_at: string; end_at: string; price_type?: string | null }
@@ -25,6 +34,9 @@ export function period(o: OrderLike): string {
   const end = o.end_at.slice(11, 16) === '00:00' ? '24:00' : o.end_at.slice(11, 16)
   return `${ymd(o.start_at)} ${o.start_at.slice(11, 16)}~${end}${o.price_type === 'DAY' ? ' 1일권' : ''}`
 }
+
+/** 휴대폰 목록용. 올해 예약은 연도를 뺀다: '01-07 (목) 10:00~12:00' */
+export const periodShort = (o: OrderLike) => (o.order_type === 'PASS' ? period(o) : period(o).replace(`${todayKst().slice(0, 4)}-`, ''))
 
 /** [글자, 색] */
 export function orderState(o: { status: string; res_status: string; order_type?: string }): [string, string] {

@@ -1,28 +1,26 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DateNav from '../components/DateNav.vue'
 import Photo from '../components/Photo.vue'
 import Price, { type PriceInfo } from '../components/Price.vue'
+import PromoLine from '../components/PromoLine.vue'
+import Wait from '../components/Wait.vue'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { todayKst, won, ymd } from '../lib/format'
-import { attempt, latestOnly, toast } from '../lib/ui'
+import { pickDay, won, ymd } from '../lib/format'
+import { useLoad } from '../lib/list'
+import { attempt, toast } from '../lib/ui'
 
 interface Hour { hour: number; state: 'FREE' | 'BOOKED' | 'CLOSED' | 'PAST'; day_ok: boolean }
 const route = useRoute(), router = useRouter(), auth = useAuth()
-const date = ref(String(route.query.date ?? todayKst()))
-const d = ref<{ room: { space_id: number; name: string; capacity: number; description: string | null; image_path: string | null; hour: PriceInfo; day: PriceInfo | null }; hours: Hour[]; refund_limit_hours: number; promo: { name: string; discount_rate: number } | null }>()
+const date = ref(pickDay(route.query.date))
+const d = ref<{ room: { space_id: number; name: string; capacity: number; description: string | null; image_path: string | null; hour: PriceInfo; day: PriceInfo | null }; hours: Hour[]; refund_limit_hours: number; promo: { name: string; discount_rate: number; end_date: string | null } | null }>()
 const mode = ref<'HOUR' | 'DAY'>('HOUR')
 const from = ref<number | null>(null), to = ref<number | null>(null) // 시작 칸과 마지막 칸
 const depositor = ref(auth.user?.name ?? ''), busy = ref(false)
 
-const latest = latestOnly()
-const load = () => latest(() => api.get(`/rooms/${route.params.id}`, { date: date.value }), (r) => { d.value = r })
 const clear = () => { from.value = to.value = null }
-watch(date, () => { clear(); void router.replace({ query: { date: date.value } }); void load() })
-watch(mode, clear)
-void load()
 
 const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
 const free = (h: number) => d.value?.hours[h].state === 'FREE'
@@ -38,6 +36,29 @@ function pick(h: number) {
   for (let i = from.value; i <= h; i++) if (!free(i)) { from.value = to.value = h; return toast('중간에 예약할 수 없는 시간이 있어 새로 선택했습니다.') }
   to.value = h
 }
+
+// 목록에서 시간을 눌러 들어왔으면 그 시간을 골라 둔다
+let first = route.query.h === undefined ? NaN : Number(route.query.h)
+const { error, load } = useLoad(() => api.get(`/rooms/${route.params.id}`, { date: date.value }), (r) => {
+  d.value = r
+  if (from.value !== null && !can(from.value)) clear() // 조회하는 사이 고른 시간이 새 날짜에서는 안 되는 경우
+  if (Number.isInteger(first) && r.hours[first]) {
+    if (free(first)) pick(first)
+    else toast('고른 시간은 방금 예약되었습니다. 다른 시간을 선택해 주세요.', true)
+  }
+  first = NaN
+})
+watch(date, () => { clear(); void router.replace({ query: { date: date.value } }); void load() })
+watch(mode, clear)
+
+// 휴대폰: 예약 내용이 화면 밖에 있는 동안 고른 시간과 금액을 아래에 붙여 보여준다
+const form = ref<HTMLElement>(), seen = ref(true)
+let io: IntersectionObserver | undefined
+watch(form, (el) => {
+  io?.disconnect()
+  if (el) (io = new IntersectionObserver(([e]) => { seen.value = e.isIntersecting }, { rootMargin: '0px 0px -120px' })).observe(el)
+})
+const toForm = async () => { await nextTick(); form.value?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' }) }
 
 /** 지난 시간은 숨긴다 */
 const shown = computed(() => d.value?.hours.filter((h) => h.state !== 'PAST') ?? [])
@@ -68,15 +89,16 @@ async function submit() {
 </script>
 
 <template>
-  <div v-if="d" class="page">
-    <div class="head">
-      <div class="ph"><Photo :path="d.room.image_path" :alt="d.room.name" /></div>
+  <div v-if="error || !d" class="page"><Wait :error="error" :rows="[140, 360]" @retry="load" /></div>
+  <div v-else class="page">
+    <div class="head" :class="{ one: !d.room.image_path }">
+      <div v-if="d.room.image_path" class="ph"><Photo :path="d.room.image_path" :alt="d.room.name" /></div>
       <div class="stack">
         <h1>{{ d.room.name }}</h1>
         <p class="sub">최대 {{ d.room.capacity }}명<template v-if="d.room.description">, {{ d.room.description }}</template></p>
         <dl class="kv"><dt>시간제</dt><dd><Price :p="d.room.hour" unit="1시간" /></dd>
           <template v-if="d.room.day"><dt>1일권</dt><dd><Price :p="d.room.day" unit="자정까지" /></dd></template></dl>
-        <p v-if="d.promo"><span class="badge green">{{ d.promo.name }} 적용가</span></p>
+        <PromoLine :promo="d.promo" />
       </div>
     </div>
 
@@ -96,7 +118,7 @@ async function submit() {
         <p v-if="!shown.length" class="sub">오늘 예약할 수 있는 시간이 끝났습니다. 다른 날짜를 선택해 주세요.</p>
       </section>
 
-      <form class="card stack side" @submit.prevent="submit">
+      <form ref="form" class="card stack side" @submit.prevent="submit">
         <h2>예약 내용</h2>
         <p v-if="from === null" class="sub">시간을 선택해 주세요.</p>
         <template v-else>
@@ -114,20 +136,30 @@ async function submit() {
         <p class="sub small">신청 후 계좌이체로 입금하면 확정됩니다.</p>
       </form>
     </div>
+    <div v-if="from !== null && !seen" class="bar">
+      <span><b class="num">{{ won(price?.amount) }}</b><small class="num">{{ hh(from) }}~{{ mode === 'DAY' ? '24:00' : hh(to! + 1) }}</small></span>
+      <button type="button" class="btn main" @click="toForm">예약 내용 확인</button>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 24px; align-items: center; }
-.ph { aspect-ratio: 16 / 8; overflow: hidden; border-radius: 14px; }
+.head.one { grid-template-columns: minmax(0, 1fr); }
+.ph { aspect-ratio: 16 / 8; overflow: hidden; border-radius: var(--r-l); }
 .main2 { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
-.side { position: sticky; top: 74px; }
+.side { position: sticky; top: 76px; }
 .total { font-size: 20px; font-weight: 700; }
 .hours { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 8px; }
-.hours button { min-height: 52px; border: 1px solid #b9c4bb; border-radius: 8px; background: #fff; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+.hours button { min-height: 52px; border: 1px solid var(--field); border-radius: var(--r); background: #fff; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
 .hours button small { display: block; font-weight: 400; font-size: 12px; line-height: 1.2; }
 .hours button:hover:enabled { border-color: var(--main); background: var(--soft); }
 .hours button.on, .hours button.on:hover { background: var(--main); border-color: var(--main); color: #fff; opacity: 1; }
-.hours button:disabled:not(.on) { background: #f0f1ee; border-color: transparent; color: #878f8a; cursor: default; }
-@media (max-width: 820px) { .head, .main2 { grid-template-columns: minmax(0, 1fr); } .side { position: static; } }
+.hours button:disabled:not(.on) { background: var(--off); border-color: transparent; color: var(--off-ink); cursor: default; }
+.bar { display: none; }
+@media (max-width: 820px) {
+  .bar { position: fixed; z-index: 10; inset: auto 0 0; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: #fff; }
+  .bar b { display: block; font-size: 18px; line-height: 1.3; } .bar small { color: var(--sub); font-size: 13px; }
+  .head, .main2 { grid-template-columns: minmax(0, 1fr); } .side { position: static; }
+}
 </style>
