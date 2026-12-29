@@ -42,7 +42,7 @@ const grades = computed(() => {
     <section class="hero">
       <img src="/img/main-hall.webp" alt="가운데 긴 나무 테이블과 벽 쪽 칸막이 책상, 큰 창과 복합기가 있는 밝은 공간" />
       <form class="find" @submit.prevent="go">
-        <h1>하루 또는 한 달, 필요한 만큼 예약하세요</h1>
+        <h1>회의실은 하루부터, 내 자리는 한 달부터</h1>
         <div class="fields">
           <label class="f d">이용일<input v-model="date" type="date" :min="today" :max="addDays(today, MAX_AHEAD)" required /></label>
           <RoomFind v-model="people" />
