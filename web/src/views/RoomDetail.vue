@@ -21,6 +21,9 @@ const from = ref<number | null>(null), to = ref<number | null>(null) // 시작 �
 const depositor = ref(auth.user?.name ?? ''), busy = ref(false)
 
 const clear = () => { from.value = to.value = null }
+/** 고른 내용을 주소에 남긴다. 로그인하고 돌아오거나 새로고침해도 그대로 고른다 (h 시작 시각, n 시간 수, t=day 1일권) */
+const picked = () => ({ date: date.value, ...(from.value === null ? {} : { h: from.value, ...(mode.value === 'DAY' ? { t: 'day' } : hours.value > 1 ? { n: hours.value } : {}) }) })
+const keep = () => void router.replace({ query: picked() })
 
 const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
 const free = (h: number) => d.value?.hours[h].state === 'FREE'
@@ -37,19 +40,34 @@ function pick(h: number) {
   to.value = h
 }
 
-// 목록에서 시간을 눌러 들어왔으면 그 시간을 골라 둔다
-let first = route.query.h === undefined ? NaN : Number(route.query.h)
-const { error, load } = useLoad(() => api.get(`/rooms/${route.params.id}`, { date: date.value }), (r) => {
+const click = (h: number) => { pick(h); keep() }
+function setMode(m: 'HOUR' | 'DAY') {
+  if (m === mode.value) return
+  mode.value = m
+  clear()
+  keep()
+}
+
+// 주소에 고른 시간이 있으면 처음 조회한 뒤 그대로 골라 둔다. 주소의 날짜를 쓸 수 없으면 시간도 쓰지 않는다
+const int = (v: unknown, min: number, max: number) => (typeof v === 'string' && /^\d{1,2}$/.test(v) && +v >= min && +v <= max ? +v : null)
+const h0 = int(route.query.h, 0, 23)
+let want = h0 === null ? null : { h: h0, n: int(route.query.n, 1, 24 - h0) ?? 1, day: route.query.t === 'day' }
+if (route.query.date !== undefined && route.query.date !== date.value) {
+  want = null
+  toast('선택한 날짜는 예약할 수 없어 오늘 날짜로 바꿨습니다. 시간을 다시 선택해 주세요.', true)
+}
+const { loading, error, load } = useLoad(() => api.get(`/rooms/${route.params.id}`, { date: date.value }), (r) => {
   d.value = r
-  if (from.value !== null && !can(from.value)) clear() // 조회하는 사이 고른 시간이 새 날짜에서는 안 되는 경우
-  if (Number.isInteger(first) && r.hours[first]) {
-    if (free(first)) pick(first)
-    else toast('고른 시간은 방금 예약되었습니다. 다른 시간을 선택해 주세요.', true)
-  }
-  first = NaN
+  if (!want) return
+  const { h, n, day } = want
+  want = null
+  if (day ? r.room.day && dayStart(h) : r.hours.slice(h, h + n).every((x: Hour) => x.state === 'FREE')) {
+    mode.value = day ? 'DAY' : 'HOUR'
+    from.value = h
+    to.value = day ? h : h + n - 1
+  } else toast('고른 시간은 이제 예약할 수 없습니다. 다른 시간을 선택해 주세요.', true)
 })
-watch(date, () => { clear(); void router.replace({ query: { date: date.value } }); void load() })
-watch(mode, clear)
+watch(date, () => { want = null; clear(); keep(); void load() })
 
 // 휴대폰: 예약 내용이 화면 밖에 있는 동안 고른 시간과 금액을 아래에 붙여 보여준다
 const form = ref<HTMLElement>(), seen = ref(true)
@@ -74,7 +92,7 @@ const dayCheaper = computed(() => mode.value === 'HOUR' && !!price.value && !!d.
 const noRefund = computed(() => from.value !== null && new Date(`${date.value}T${hh(from.value)}:00+09:00`).getTime() - Date.now() < d.value!.refund_limit_hours * 3600_000)
 
 async function submit() {
-  if (!auth.user) return router.push({ path: '/login', query: { next: route.fullPath } })
+  if (!auth.user) return router.push({ path: '/login', query: { next: router.resolve({ query: picked() }).fullPath } })
   busy.value = true
   let id = 0
   const ok = await attempt(async () => {
@@ -106,12 +124,12 @@ async function submit() {
       <section class="card stack">
         <div class="row between"><h2>시간 선택</h2><DateNav v-model="date" /></div>
         <div v-if="d.room.day" class="tabs">
-          <button :class="{ on: mode === 'HOUR' }" @click="mode = 'HOUR'">시간제</button>
-          <button v-if="anyDay" :class="{ on: mode === 'DAY' }" @click="mode = 'DAY'">1일권</button>
+          <button :class="{ on: mode === 'HOUR' }" @click="setMode('HOUR')">시간제</button>
+          <button v-if="anyDay" :class="{ on: mode === 'DAY' }" @click="setMode('DAY')">1일권</button>
         </div>
         <p class="sub small">{{ mode === 'DAY' ? '시작 시각을 누르면 그날 자정까지 예약됩니다.' : '시작 시간을 누르고, 더 쓰려면 마지막 시간을 한 번 더 누르세요.' }}</p>
-        <div class="hours">
-          <button v-for="h in shown" :key="h.hour" type="button" :disabled="!can(h.hour)" :aria-pressed="on(h.hour)" :class="{ on: on(h.hour), booked: h.state === 'BOOKED' }" @click="pick(h.hour)">
+        <div class="hours" :inert="loading">
+          <button v-for="h in shown" :key="h.hour" type="button" :disabled="!can(h.hour)" :aria-pressed="on(h.hour)" :class="{ on: on(h.hour), booked: h.state === 'BOOKED' }" @click="click(h.hour)">
             {{ hh(h.hour) }}<small v-if="h.state === 'BOOKED'">예약됨</small><small v-else-if="h.state === 'CLOSED'">휴무</small>
           </button>
         </div>
@@ -128,9 +146,9 @@ async function submit() {
             <template v-if="price?.discount"><dt>정가</dt><dd class="num">{{ won(price.list) }}</dd><dt>할인</dt><dd class="num">-{{ won(price.discount) }}</dd></template>
             <dt>입금할 금액</dt><dd class="total num">{{ won(price?.amount) }}</dd>
           </dl>
-          <p v-if="dayCheaper" class="warn">1일권({{ won(d.room.day!.amount) }})이 더 저렴합니다. <button type="button" class="btn sm" @click="mode = 'DAY'">1일권으로 바꾸기</button></p>
+          <p v-if="dayCheaper" class="warn">1일권({{ won(d.room.day!.amount) }})이 더 저렴합니다. <button type="button" class="btn sm" @click="setMode('DAY')">1일권으로 바꾸기</button></p>
           <p v-if="noRefund" class="warn">이용 시작까지 {{ d.refund_limit_hours }}시간이 남지 않아, 입금이 확인된 뒤에는 취소해도 환불되지 않습니다.</p>
-          <label class="f">입금자명<small>통장에 찍히는 이름과 같아야 확인이 빠릅니다.</small><input v-model="depositor" maxlength="30" required /></label>
+          <label v-if="auth.user" class="f">입금자명<small>통장에 찍히는 이름과 같아야 확인이 빠릅니다.</small><input v-model="depositor" maxlength="30" required /></label>
         </template>
         <button class="btn main wide" :disabled="from === null || busy">{{ auth.user ? '예약 신청' : '로그인하고 예약' }}</button>
         <p class="sub small">신청 후 계좌이체로 입금하면 확정됩니다.</p>

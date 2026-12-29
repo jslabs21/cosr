@@ -9,17 +9,18 @@ import PromoLine from '../components/PromoLine.vue'
 import Wait from '../components/Wait.vue'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { todayKst, won } from '../lib/format'
+import { pickDay, won } from '../lib/format'
 import { useLoad } from '../lib/list'
 import { attempt } from '../lib/ui'
 
 interface Seat { space_id: number; name: string; capacity: number; description: string | null; image_path: string | null; grade_id: number; grade_name: string; product_id: number; product_name: string; price: PriceInfo; taken: number }
 const auth = useAuth(), router = useRouter(), route = useRoute()
-const start = ref(todayKst()), months = ref(1), busy = ref(false)
+const start = ref(pickDay(route.query.start)), months = ref(Number(route.query.months) || 1), busy = ref(false)
 const d = ref<{ start: string; end: string; months: number; terms: number[]; promo: { name: string; end_date: string | null } | null; list: Seat[] }>()
 const sel = ref<Seat | null>(null), depositor = ref(auth.user?.name ?? '')
-const { error, load } = useLoad(() => api.get('/seats', { start: start.value, months: months.value }), (r) => { d.value = r; months.value = r.months })
-watch([start, months], load)
+const { loading, error, load } = useLoad(() => api.get('/seats', { start: start.value, months: months.value }), (r) => { d.value = r; months.value = r.months })
+// 로그인하고 돌아와도 고른 기간과 시작일이 남도록 주소에 적는다
+watch([start, months], () => { void router.replace({ query: { start: start.value, months: months.value } }); void load() })
 /** 등급에 등록된 사진. 없으면 개인실만 기본 사진을 쓰고 나머지는 사진 없이 보여준다 */
 const photo = (g: Seat[]) => g.find((s) => s.image_path)?.image_path
 const groups = computed(() => {
@@ -64,7 +65,7 @@ async function submit() {
           <h2>{{ g[0].grade_name }}<small class="sub">남은 자리 {{ g.filter((s) => !s.taken).length }}개</small></h2>
           <Price :p="g[0].price" :unit="term(d!.months)" />
         </div>
-        <div class="seats">
+        <div class="seats" :inert="loading">
           <button v-for="s in g" :key="s.space_id" :disabled="!!s.taken" @click="choose(s)">
             <b>{{ s.name }}</b><small>{{ s.taken ? '이용 중' : s.description || `${s.capacity}인` }}</small>
           </button>

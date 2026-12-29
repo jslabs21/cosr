@@ -1,15 +1,21 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 /**
  * 조회조건 공통 모양. 조건은 왼쪽, 검색어(main)와 [조회]는 오른쪽.
  * 휴대폰에서는 검색어와 [조회]만 보이고 나머지는 [조건 더보기]로 펼친다. count는 지금 넣은 조건 수
  */
 defineProps<{ count?: number; clear?: boolean }>()
 const emit = defineEmits<{ search: []; clear: [] }>()
-const open = ref(false)
+const open = ref(false), form = ref<HTMLFormElement>()
+/** 접힌 조건에 잘못된 값이 있으면 브라우저가 안내를 띄울 곳이 없어 [조회]가 그냥 막힌다. 펼친 뒤 안내를 다시 띄운다 */
+function invalid() {
+  if (open.value) return
+  open.value = true
+  void nextTick(() => form.value?.reportValidity())
+}
 </script>
 <template>
-  <form class="card filter" :class="{ open }" @submit.prevent="emit('search')">
+  <form ref="form" class="card filter" :class="{ open }" @invalid.capture="invalid" @submit.prevent="emit('search')">
     <div v-if="$slots.default" class="more"><slot /></div>
     <div class="q"><slot name="main" /></div>
     <button class="btn main">조회</button>

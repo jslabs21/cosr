@@ -13,7 +13,7 @@ const route = useRoute(), router = useRouter()
 const num = (v: unknown, min: number, max: number) => { const n = Number(v); return v && Number.isInteger(n) && n >= min && n <= max ? n : '' }
 const date = ref(pickDay(route.query.date)), find = ref<Find>({ from: num(route.query.from, 0, 23), people: num(route.query.people, 1, 20) })
 const d = ref<{ date: string; promo: any; list: Room[] }>()
-const { error, load } = useLoad(() => api.get('/rooms', { date: date.value }), (r) => { d.value = r })
+const { loading, error, load } = useLoad(() => api.get('/rooms', { date: date.value }), (r) => { d.value = r })
 watch(date, load)
 watch([date, find], () => router.replace({ query: { date: date.value, ...(find.value.from === '' ? {} : { from: find.value.from }), ...(find.value.people === '' ? {} : { people: find.value.people }) } }), { deep: true })
 const list = computed(() => (d.value?.list ?? []).filter((r) => (find.value.people === '' || r.capacity >= find.value.people) && (find.value.from === '' || r.free.some((h) => h >= +find.value.from))))
@@ -27,7 +27,8 @@ const list = computed(() => (d.value?.list ?? []).filter((r) => (find.value.peop
     </div>
     <PromoLine :promo="d?.promo" />
     <Wait v-if="error || !d" :error="error" :rows="[104, 104, 104]" @retry="load" />
-    <RoomRows v-else-if="list.length" photo :rooms="list" :date="d.date" :from="+find.from" :max="11" />
+    <!-- 날짜를 바꾸고 새로 조회하는 동안에는 이전 날짜의 시간을 누를 수 없다 -->
+    <RoomRows v-else-if="list.length" photo :inert="loading" :rooms="list" :date="d.date" :from="+find.from" :max="11" />
     <p v-else class="card sub none">NO DATA</p>
   </div>
 </template>
