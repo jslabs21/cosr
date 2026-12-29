@@ -28,7 +28,7 @@ const cols = computed<Col[]>(() => [
 <template>
   <div class="page">
     <div class="row between"><h1>{{ pass ? '내 이용권' : '내 예약' }}</h1>
-      <RouterLink class="btn main" :to="pass ? '/seats' : '/rooms'">{{ pass ? '이용권 신청' : '회의실 예약' }}</RouterLink></div>
+      <RouterLink class="btn main" :to="pass ? '/seats' : '/rooms'">{{ pass ? '월별 예약' : '일별 예약' }}</RouterLink></div>
     <section v-for="p in parts" :key="p.name" class="stack">
       <h2>{{ p.name }}</h2>
       <DataGrid clickable :loading="loading" :error="error" :rows="p.rows" :cols="cols" @pick="(r) => router.push(`/orders/${r.order_id}`)" @retry="load">

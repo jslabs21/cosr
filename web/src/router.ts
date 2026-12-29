@@ -1,26 +1,39 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuth } from './lib/auth'
+import { SITE_NAME } from './lib/company'
 import { attempt } from './lib/ui'
 
 type Need = 'login' | 'staff' | 'admin'
-declare module 'vue-router' { interface RouteMeta { need?: Need; title?: string } }
+declare module 'vue-router' { interface RouteMeta { need?: Need; title?: string; site?: boolean } }
 
 const r = (path: string, title: string, component: RouteRecordRaw['component'], need?: Need) => ({ path, component, meta: { title, need } }) as RouteRecordRaw
+
+/** 고객 사이트 화면. 직원이 로그인해 있어도 관리 메뉴 대신 고객 메뉴로 보여준다 */
+const site = (path: string, title: string, component: RouteRecordRaw['component']) => ({ path, component, meta: { title, site: true } }) as RouteRecordRaw
 
 export const router = createRouter({
   history: createWebHistory(),
   scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
   routes: [
-    r('/', '회의실·월 이용권 예약', () => import('./views/Home.vue')),
+    site('/', '일별·월별 공간 예약', () => import('./views/Home.vue')),
+    site('/about', 'About us', () => import('./views/About.vue')),
+    site('/location', '오시는 길', () => import('./views/Location.vue')),
+    site('/spaces/open', '오픈룸', () => import('./views/SpaceIntro.vue')),
+    site('/spaces/private', '프라이빗룸', () => import('./views/SpaceIntro.vue')),
+    site('/price', '요금안내', () => import('./views/PriceTable.vue')),
+    site('/rooms', '일별 예약', () => import('./views/Rooms.vue')),
+    site('/rooms/:id', '일별 예약', () => import('./views/RoomDetail.vue')),
+    site('/seats', '월별 예약', () => import('./views/Seats.vue')),
+    site('/franchise', '가맹문의', () => import('./views/Franchise.vue')),
+    site('/franchise/steps', '가맹절차', () => import('./views/FranchiseSteps.vue')),
+    site('/terms', '서비스이용약관', () => import('./views/Legal.vue')),
+    site('/privacy', '개인정보처리방침', () => import('./views/Legal.vue')),
     r('/login', '로그인', () => import('./views/Login.vue')),
     r('/signup', '회원가입', () => import('./views/Signup.vue')),
     r('/me', '내 정보', () => import('./views/Me.vue'), 'login'),
     r('/notifications', '알림', () => import('./views/Notifications.vue'), 'login'),
     r('/notices', '공지사항', () => import('./views/Notices.vue'), 'login'),
     r('/notices/:id', '공지사항', () => import('./views/NoticeDetail.vue'), 'login'),
-    r('/rooms', '회의실', () => import('./views/Rooms.vue')),
-    r('/rooms/:id', '회의실 예약', () => import('./views/RoomDetail.vue')),
-    r('/seats', '월 이용권', () => import('./views/Seats.vue')),
     r('/my/bookings', '내 예약', () => import('./views/MyOrders.vue'), 'login'),
     r('/my/passes', '내 이용권', () => import('./views/MyOrders.vue'), 'login'),
     r('/orders/:id', '신청 내역', () => import('./views/OrderDetail.vue'), 'login'),
@@ -61,4 +74,4 @@ router.beforeEach(async (to) => {
   if (to.meta.need === 'admin' && !auth.isAdmin) return auth.isStaff ? '/admin' : '/'
   if (u && (to.path === '/login' || to.path === '/signup')) return safeNext(to.query.next) ?? (auth.isStaff ? '/admin' : '/')
 })
-router.afterEach((to) => { document.title = `${to.meta.title ? `${to.meta.title} | ` : ''}공유오피스` })
+router.afterEach((to) => { document.title = `${to.meta.title ? `${to.meta.title} | ` : ''}${SITE_NAME}` })

@@ -27,9 +27,10 @@ export const ymd = (s?: string | null) => (s ? `${s.slice(0, 10)} (${WEEK[weekda
 export const tel = (s?: string | null) => (s ? s.replace(/^(02|0\d{2})(\d{3,4})(\d{4})$/, '$1-$2-$3') : '-')
 export const ymdhm = (s?: string | null) => (s ? s.slice(0, 16) : '-')
 
-export interface OrderLike { order_type: string; start_at: string; end_at: string; price_type?: string | null }
-/** 예약은 '2027-01-07 (목) 10:00~12:00', 이용권은 '시작일 ~ 종료일' */
+export interface OrderLike { order_type: string; start_at: string; end_at: string; price_type?: string | null; unit?: 'DAY' | 'MONTH' | null }
+/** 예약은 '2027-01-07 (목) 10:00~12:00', 월 이용권은 '시작일 ~ 종료일', 하루 이용권은 '2027-01-07 (목) 하루' */
 export function period(o: OrderLike): string {
+  if (o.order_type === 'PASS' && o.unit === 'DAY') return `${ymd(o.start_at)} 하루`
   if (o.order_type === 'PASS') return `${o.start_at} ~ ${o.end_at}`
   const end = o.end_at.slice(11, 16) === '00:00' ? '24:00' : o.end_at.slice(11, 16)
   return `${ymd(o.start_at)} ${o.start_at.slice(11, 16)}~${end}${o.price_type === 'DAY' ? ' 1일권' : ''}`
