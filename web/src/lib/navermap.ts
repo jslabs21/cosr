@@ -18,6 +18,8 @@ const within = <T>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, no)
 
 /** 지도 스크립트는 오시는 길 화면에서 한 번만 불러온다. 실패하면 다음에 다시 시도한다 */
 export function loadMaps(id: string): Promise<Maps> {
+  // http 화면(로컬 개발)에서는 네이버가 http 주소로 요청해 CSP에 막히므로 불러오지 않는다
+  if (location.protocol !== 'https:') return Promise.reject(new Error('https 아님'))
   loading ??= within(new Promise<Maps>((ok, no) => {
     window.navermap_authFailure = () => { mapBlocked.value = true; no(new Error('인증 실패')) }
     window.cosrMapReady = () => ok(window.naver!.maps)
