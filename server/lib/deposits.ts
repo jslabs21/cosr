@@ -115,7 +115,7 @@ export async function matchDeposit(env: Env, wait: Wait, id: number): Promise<vo
     await run(env, wait, [
       db.prepare(`UPDATE bank_deposits SET match_status = ?, suggest_order_id = ?, note = ? WHERE deposit_id = ? AND match_status = ?`)
         .bind(r.kind, target, r.note, id, d.match_status),
-      ...(d.match_status === 'NEW' ? [notiStaff(db, 'DEPOSIT_CHECK', '입금 내역을 확인해 주세요', `${d.depositor_name ?? '이름 없음'} ${d.amount.toLocaleString('ko-KR')}원 입금: ${r.note}`)] : []),
+      ...(d.match_status === 'NEW' ? [notiStaff(db, 'DEPOSIT_CHECK', '입금 내역을 확인해 주세요', `${d.amount.toLocaleString('ko-KR')}원 입금: ${r.note}`)] : []),
     ])
     return
   }

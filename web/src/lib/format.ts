@@ -24,7 +24,8 @@ export const WEEK = ['일', '월', '화', '수', '목', '금', '토']
 export const won = (n: number | null | undefined) => (n === null || n === undefined ? '-' : `${n.toLocaleString('ko-KR')}원`)
 export const ymd = (s?: string | null) => (s ? `${s.slice(0, 10)} (${WEEK[weekday(s)]})` : '-')
 /** 01012345678 → 010-1234-5678. 저장 값은 숫자 그대로 */
-export const tel = (s?: string | null) => (s ? s.replace(/^(02|0\d{2})(\d{3,4})(\d{4})$/, '$1-$2-$3') : '-')
+/** 탈퇴한 회원은 번호 자리에 '0'이 들어 있다 */
+export const tel = (s?: string | null) => (s && s !== '0' ? s.replace(/^(02|0\d{2})(\d{3,4})(\d{4})$/, '$1-$2-$3') : '-')
 export const ymdhm = (s?: string | null) => (s ? s.slice(0, 16) : '-')
 
 export interface OrderLike { order_type: string; start_at: string; end_at: string; price_type?: string | null; unit?: 'DAY' | 'MONTH' | null }

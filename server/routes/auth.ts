@@ -5,6 +5,7 @@ import { DUMMY_HASH, hashPassword, verifyPassword } from '../lib/crypto.ts'
 import { abortIfNone, isUnique, one, runChecked } from '../lib/db.ts'
 import { now } from '../lib/time.ts'
 import { email, password, phone, readBody, text } from '../lib/validate.ts'
+import { withdraw } from '../lib/withdraw.ts'
 
 export const auth = new Hono<AppEnv>()
 
@@ -80,5 +81,21 @@ auth.put('/me/password', async (c) => {
     c.env.DB.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?').bind(u.user_id, c.get('tokenHash')),
     c.env.DB.prepare('DELETE FROM device_tokens WHERE user_id = ?').bind(u.user_id),
   ])
+  return c.json({ ok: true })
+})
+
+/** 고객 본인의 회원 탈퇴. 비밀번호 시도 횟수는 비밀번호 변경과 같이 센다 */
+auth.post('/me/withdraw', async (c) => {
+  const u = await currentUser(c)
+  if (!u) throw new ApiError(401, '로그인이 필요합니다.')
+  if (u.role !== 'CUSTOMER') throw new ApiError(403, '직원 계정의 탈퇴는 최종관리자에게 요청해 주세요.')
+  const pw = (await readBody(c)).password
+  if (typeof pw !== 'string' || !pw) throw new ApiError(400, '비밀번호를 입력해 주세요.')
+  const clear = await countPwChange(c, u.user_id)
+  const { password_hash } = (await one<{ password_hash: string }>(c.env.DB, 'SELECT password_hash FROM users WHERE user_id = ?', u.user_id))!
+  if (!(await verifyPassword(pw.slice(0, 100), password_hash))) throw new ApiError(400, '비밀번호가 맞지 않습니다.')
+  await clear.run()
+  await withdraw(c, { ...u, status: 'ACTIVE', password_hash }, u)
+  await closeSession(c)
   return c.json({ ok: true })
 })

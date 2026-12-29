@@ -8,6 +8,7 @@ import { filters, like, likeTel, paged } from '../lib/list.ts'
 import { cancelOrder, confirmStmts, describe, expireOrders, findOrder, isShort, ORDER_SQL, refundable, refundStmts, useStart, type OrderRow } from '../lib/orders.ts'
 import { addDays, hourAt, isDate, now, today } from '../lib/time.ts'
 import { date, dateTime, idParam, int, loginId, optText, password, phone, pick, readBody, text, yn, type Body } from '../lib/validate.ts'
+import { isGone, withdraw } from '../lib/withdraw.ts'
 import { bankAdmin } from './bankadmin.ts'
 
 /** 직원·최종관리자 API. 최종관리자 전용은 라우트마다 owner를 붙인다 */
@@ -384,7 +385,8 @@ admin.post('/staff', owner, async (c) => {
     await runChecked(c, [
       c.env.DB.prepare(`INSERT INTO users (email, password_hash, name, phone, role, must_change_pw, created_at) VALUES (?, ?, ?, ?, 'STAFF', 'Y', ?)`)
         .bind(mail, await hashPassword(pw), text(b, 'name', '이름', 50), phone(b), now()),
-      audit(c.env.DB, uid(c), '직원등록', 'users', mail),
+      // 이력은 지우지 않으므로 아이디 대신 방금 저장한 user_id를 남긴다
+      c.env.DB.prepare(`INSERT INTO audit_logs (user_id, action, target_table, target_id, created_at) SELECT ?, '직원등록', 'users', CAST(last_insert_rowid() AS TEXT), ? WHERE changes() > 0`).bind(uid(c), now()),
     ])
   } catch (e) {
     if (isUnique(e)) throw new ApiError(409, '이미 있는 아이디입니다.')
@@ -406,13 +408,21 @@ async function targetUser(c: Ctx) {
  * 회원 정보 수정. 보낸 항목만 바꾸고, 아이디와 수정일자는 바꿀 수 없다.
  * 직원은 고객만, 최종관리자는 모두. 역할은 최종관리자만 바꾼다.
  * 본인의 역할·상태는 못 바꾸므로 최종관리자가 한 명도 남지 않는 일은 없다.
+ * 상태를 탈퇴로 보내면 탈퇴 처리(lib/withdraw.ts)를 하며 되돌릴 수 없다.
  */
 admin.put('/users/:id', async (c) => {
   const id = idParam(c), db = c.env.DB, me = c.get('user'), isOwner = me.role === 'ADMIN', self = id === me.user_id
   const old = await one<Record<string, string>>(db, 'SELECT email, name, phone, role, status, created_at FROM users WHERE user_id = ?', id)
   if (!old || (!isOwner && old.role !== 'CUSTOMER')) throw new ApiError(404, '관리할 수 있는 계정이 아닙니다.')
   if (!isOwner && old.status === 'LEFT') throw new ApiError(403, '탈퇴한 회원은 최종관리자만 수정할 수 있습니다.')
+  if (isGone(old.email)) throw new ApiError(409, '탈퇴 처리가 끝난 회원은 수정할 수 없습니다.')
   const b = await readBody(c), set: Record<string, string> = {}, log: string[] = []
+  if (b.status === 'LEFT' && old.status !== 'LEFT') {
+    if (self) throw new ApiError(400, '본인의 역할과 상태는 바꿀 수 없습니다.')
+    if (Object.keys(b).length > 1) throw new ApiError(400, '탈퇴 처리는 다른 항목과 함께 저장할 수 없습니다.')
+    await withdraw(c, { user_id: id, email: old.email, role: old.role, status: old.status }, me)
+    return c.json({ ok: true })
+  }
   const change = (col: string, label: string, v: string, detail = label) => { if (v !== old[col]) { set[col] = v; log.push(detail) } }
 
   if (b.name !== undefined) change('name', '이름', text(b, 'name', '이름', 50))
@@ -484,6 +494,28 @@ admin.post('/users/:id/reset-password', async (c) => {
   ])
   return c.json({ ok: true })
 })
+
+/**
+ * 탈퇴 회원 보관 정보(최종관리자만). 목록에는 개인정보를 넣지 않고, 한 명씩 열어 볼 때마다 이력에 남긴다.
+ * 이름이나 연락처로 찾으면 맞는 회원이 있는지 드러나므로 검색도 남긴다. 검색어는 개인정보일 수 있어 적지 않는다
+ */
+admin.get('/withdrawn', owner, async (c) => {
+  const q = (c.req.query('q') ?? '').trim()
+  if (q) await viewLog(c, '탈퇴회원검색', '-')
+  return paged(c, `SELECT w.user_id, w.left_at, w.delete_at, u.role, (SELECT count(*) FROM orders o WHERE o.user_id = w.user_id) AS orders
+    FROM withdrawn_users w JOIN users u ON u.user_id = w.user_id
+    WHERE w.name LIKE ?1 ESCAPE '\\' OR w.email LIKE ?1 ESCAPE '\\' OR w.phone LIKE ?2 ESCAPE '\\' OR CAST(w.user_id AS TEXT) = ?3
+      OR EXISTS (SELECT 1 FROM json_each(w.depositors) j WHERE j.key = ?3 OR j.value LIKE ?1 ESCAPE '\\')
+    ORDER BY w.left_at DESC, w.user_id DESC`, like(c), likeTel(c), q)
+})
+admin.get('/withdrawn/:id', owner, async (c) => {
+  const w = await one<Record<string, string>>(c.env.DB, 'SELECT * FROM withdrawn_users WHERE user_id = ?', idParam(c))
+  if (!w) throw new ApiError(404, '보관 중인 정보가 없습니다.')
+  await viewLog(c, '탈퇴회원조회', w.user_id)
+  return c.json({ ...w, depositors: Object.entries(JSON.parse(w.depositors)).map(([order_id, name]) => ({ order_id, name })) })
+})
+const viewLog = (c: Ctx, action: string, id: string) => c.env.DB.prepare(`INSERT INTO audit_logs (user_id, action, target_table, target_id, created_at) VALUES (?, ?, 'withdrawn_users', ?, ?)`)
+  .bind(uid(c), action, String(id), now()).run()
 
 // ── 공지·팝업 ────────────────────────────────────────
 admin.get('/notices', async (c) => paged(c, `SELECT n.*, u.name AS writer FROM notices n JOIN users u ON u.user_id = n.created_by ORDER BY n.notice_id DESC`))

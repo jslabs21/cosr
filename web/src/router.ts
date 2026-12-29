@@ -51,6 +51,7 @@ export const router = createRouter({
     r('/admin/notices', '공지 관리', () => import('./views/admin/Notices.vue'), 'staff'),
     r('/admin/popups', '팝업 관리', () => import('./views/admin/Popups.vue'), 'staff'),
     r('/admin/staff', '직원 계정', () => import('./views/admin/Staff.vue'), 'admin'),
+    r('/admin/withdrawn', '탈퇴 회원 정보', () => import('./views/admin/Withdrawn.vue'), 'admin'),
     r('/admin/promotions', '할인 관리', () => import('./views/admin/Promotions.vue'), 'admin'),
     r('/admin/settings', '요금·운영 설정', () => import('./views/admin/Settings.vue'), 'admin'),
     r('/admin/bank-devices', '공기계 관리', () => import('./views/admin/BankDevices.vue'), 'admin'),

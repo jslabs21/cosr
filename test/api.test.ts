@@ -16,7 +16,7 @@ beforeAll(async () => {
 afterAll(async () => { vi.useRealTimers(); await t.mf.dispose() })
 beforeEach(async () => {
   setNow(START)
-  await t.db.batch(['slot_locks', 'pass_locks', 'refunds', 'bookings', 'passes', 'orders', 'promotions', 'space_closures', 'notifications', 'audit_logs', 'inquiries', 'login_attempts'].map((x) => t.db.prepare(`DELETE FROM ${x}`)))
+  await t.db.batch(['slot_locks', 'pass_locks', 'refunds', 'bookings', 'passes', 'orders', 'promotions', 'space_closures', 'notifications', 'audit_logs', 'inquiries', 'login_attempts', 'withdrawn_users'].map((x) => t.db.prepare(`DELETE FROM ${x}`)))
   await t.db.prepare(`UPDATE settings SET setting_value = CASE setting_key WHEN 'OPEN_TIME' THEN '00:00' ELSE '24:00' END WHERE setting_key IN ('OPEN_TIME','CLOSE_TIME')`).run()
 })
 
@@ -201,7 +201,7 @@ describe('로그인과 권한', () => {
     expect((await put(a, 900, { name: 'x' })).status).toBe(403)
     for (const id of [1, 2, 99999]) expect((await put(staff, id, { name: 'x' })).status).toBe(404)
     expect((await put(staff, 900, { role: 'ADMIN' })).status).toBe(403)
-    expect((await put(staff, 900, { status: 'LEFT' })).status).toBe(200)
+    await t.db.prepare(`UPDATE users SET status = 'LEFT' WHERE user_id = 900`).run() // 탈퇴 처리 기능이 생기기 전에 상태만 바꾼 회원
     expect((await put(staff, 900, { status: 'ACTIVE' })).status).toBe(403) // 탈퇴를 되돌리는 것은 최종관리자만
     expect((await put(admin, 900, { status: 'ACTIVE' })).status).toBe(200)
     for (const body of [{ role: 'STAFF' }, { status: 'BLOCKED' }, { password: 'abc' }]) expect((await put(admin, 1, body)).status).toBe(400)
@@ -817,6 +817,212 @@ describe('문의 접수', () => {
     expect((await list('status=DONE')).list[0]).toMatchObject({ status: 'DONE', memo: '메모 1' })
     setNow('2028-01-05 08:29:00'); await cron(); expect(await t.val('SELECT count(*) FROM inquiries')).toBe(2)
     setNow('2028-01-05 08:30:00'); await cron(); expect(await t.val('SELECT count(*) FROM inquiries')).toBe(0)
+  })
+})
+
+describe('회원 탈퇴', () => {
+  const PW = 'abcd1234', LEFT_AT = '2027-01-05 09:00:00'
+  let n = 0
+  /** 새 고객. 이름, 이메일, 휴대폰은 다른 데이터와 겹치지 않는 값 */
+  const join = async () => {
+    const k = ++n, u = { email: `leave${k}@t.co`, name: `탈퇴예정${k}`, phone: `0107777${String(k).padStart(4, '0')}` }
+    const tk = (await t.call(null, 'POST', '/api/signup', { ...u, password: PW, ...AGREE })).body.token as string
+    return { ...u, tk, id: (await t.val(`SELECT user_id FROM users WHERE email = '${u.email}'`)) as number }
+  }
+  const leave = (tk: string | null, password: unknown = PW) => t.call(tk, 'POST', '/api/me/withdraw', { password })
+  const adminLeave = (tk: string, id: number, o = {}) => t.call(tk, 'PUT', `/api/admin/users/${id}`, { status: 'LEFT', ...o })
+  const row = (id: number) => t.db.prepare('SELECT * FROM users WHERE user_id = ?').bind(id).first<any>()
+  const kept = (id: number) => t.db.prepare('SELECT * FROM withdrawn_users WHERE user_id = ?').bind(id).first<any>()
+  const confirm = (id: number) => t.call(staff, 'POST', `/api/admin/orders/${id}/confirm`)
+  /** 보관 테이블을 뺀 모든 테이블에서 글자를 찾는다 */
+  const found = async (...words: string[]) => {
+    const names = (await t.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite%' AND name <> 'withdrawn_users'`).all<{ name: string }>()).results
+    const hit: string[] = []
+    for (const { name } of names) {
+      const text = JSON.stringify((await t.db.prepare(`SELECT * FROM ${name}`).all()).results)
+      for (const w of words) if (text.includes(w)) hit.push(`${name}: ${w}`)
+    }
+    return hit
+  }
+
+  test('본인 확인: 로그인, 비밀번호, 고객만, 시도 횟수', async () => {
+    const u = await join()
+    expect((await leave(null)).status).toBe(401)
+    expect((await leave(staff, 'password1')).status).toBe(403)
+    expect((await leave(admin, 'password1')).status).toBe(403)
+    for (const pw of [undefined, '', 1]) expect([pw, (await t.call(u.tk, 'POST', '/api/me/withdraw', { password: pw })).status]).toEqual([pw, 400])
+    for (let i = 0; i < 10; i++) expect((await leave(u.tk, 'wrong')).status).toBe(400)
+    expect((await leave(u.tk)).status).toBe(429)
+    expect(await row(u.id)).toMatchObject({ ...{ email: u.email, name: u.name }, status: 'ACTIVE' })
+  })
+
+  test('끝나지 않은 건이 있으면 이유를 알리고 막음. 끝나면 가능', async () => {
+    const u = await join(), msg = async () => { const r = await leave(u.tk); return [r.status, r.body.message] }
+    const no = (why: string) => [409, `아직 끝나지 않은 건이 있어 탈퇴할 수 없습니다. ${why}`]
+    const id = (await book(u.tk)).body.order_id, two = (await pass(u.tk)).body.order_id
+    expect(await msg()).toEqual(no('입금 전인 신청 2건'))
+    await t.call(u.tk, 'POST', `/api/my/orders/${id}/claim`)
+    expect(await msg()).toEqual(no('입금 전인 신청 1건, 입금 확인을 기다리는 신청 1건'))
+    await confirm(id); await confirm(two)
+    expect(await msg()).toEqual(no('이용이 끝나지 않은 예약 1건, 이용이 끝나지 않은 이용권 1건'))
+    expect((await adminLeave(staff, u.id)).body.message).toBe(no('이용이 끝나지 않은 예약 1건, 이용이 끝나지 않은 이용권 1건')[1])
+    // 환불 대기
+    expect((await t.call(u.tk, 'POST', `/api/my/orders/${id}/cancel`, { expect_refund: true, ...ACC })).status).toBe(200)
+    expect(await msg()).toEqual(no('환불이 끝나지 않은 건 1건, 이용이 끝나지 않은 이용권 1건'))
+    const rid = await t.val('SELECT refund_id FROM refunds')
+    expect((await t.call(staff, 'POST', `/api/admin/refunds/${rid}/done`, { account_version: await version(rid) })).status).toBe(200)
+    expect(await msg()).toEqual(no('이용이 끝나지 않은 이용권 1건'))
+    expect([(await row(u.id)).status, await kept(u.id)]).toEqual(['ACTIVE', null])
+    // 이용권 마지막 날(2/9)까지는 막고 다음 날부터 가능
+    await t.db.prepare(`UPDATE user_sessions SET expires_at = '2099-01-01 00:00:00'`).run()
+    setNow('2027-02-09 23:59:59'); expect((await msg())[0]).toBe(409)
+    setNow('2027-02-10 00:00:00'); expect((await msg())[0]).toBe(200)
+  })
+
+  test('입금기한이 지난 신청은 자동취소로 보고, 이용 중인 예약은 끝난 뒤에 가능', async () => {
+    const u = await join()
+    await book(u.tk)
+    setNow('2027-01-05 09:30:00') // 5분 작업이 돌기 전
+    expect((await leave(u.tk)).status).toBe(200)
+    const w = await join(), id = (await book(w.tk)).body.order_id
+    await confirm(id)
+    setNow('2027-01-07 11:59:59'); expect((await leave(w.tk)).status).toBe(409)
+    setNow('2027-01-07 12:00:00'); expect((await leave(w.tk)).status).toBe(200)
+  })
+
+  test('주문이 있으면 보관 테이블로 옮기고 다른 곳에서는 모두 지움. 같은 이메일로 다시 가입', async () => {
+    const u = await join(), id = (await book(u.tk, { depositor_name: '입금자김' })).body.order_id, mine = (await book(a, { start_hour: 14 })).body.order_id
+    await t.call(u.tk, 'POST', `/api/my/orders/${id}/claim`)
+    expect(await found(u.name)).toEqual([`users: ${u.name}`]) // 직원 알림에도 이름을 넣지 않는다
+    await t.call(staff, 'POST', `/api/admin/orders/${id}/cancel`, { refund_amount: 0 })
+    await t.db.batch([
+      t.db.prepare(`INSERT INTO device_tokens (token, user_id) VALUES ('leave-token', ?), ('keep-token', 3)`).bind(u.id),
+      t.db.prepare(`INSERT INTO notifications (user_id, noti_type, title, body) VALUES (3, 'X', '남는 알림', '')`),
+      t.db.prepare(`INSERT INTO bank_devices (device_id, name, token_hash, token_tail, created_by) VALUES (77, '폰', 'h77', 't', 1)`),
+      t.db.prepare(`INSERT INTO bank_deposits (device_id, dedup_key, package_name, posted_at, direction, amount, depositor_name, match_status, order_id, handled_by, handled_at) VALUES (77, 'k77', 'p', '${START}', 'IN', 6000, '입금자김', 'MANUAL', ${id}, 2, '${START}')`),
+    ])
+    await t.call(null, 'POST', '/api/login', { email: u.email, password: 'wrong' })
+    expect(await t.val('SELECT count(*) FROM login_attempts')).toBeGreaterThan(0)
+    const second = (await t.call(null, 'POST', '/api/login', { email: u.email, password: PW })).body.token
+    const before = { ...(await order(id)), depositor_name: '탈퇴회원' }
+
+    setNow(LEFT_AT)
+    expect(await leave(u.tk)).toMatchObject({ status: 200, body: { ok: true } })
+    expect(await kept(u.id)).toEqual({ user_id: u.id, email: u.email, name: u.name, phone: u.phone, depositors: `{"${id}":"입금자김"}`, left_at: LEFT_AT, delete_at: '2032-01-05 09:00:00' })
+    expect(await row(u.id)).toMatchObject({ email: `left#${u.id}`, name: '탈퇴회원', phone: '0', password_hash: '', status: 'LEFT', updated_at: LEFT_AT })
+    expect(await found(u.email, u.name, u.phone, '입금자김', 'leave-token')).toEqual([])
+    expect(await order(id)).toEqual(before) // 상품, 금액, 날짜는 그대로
+    expect(await t.val(`SELECT count(*) FROM user_sessions WHERE user_id = ${u.id}`)).toBe(0)
+    expect(await t.val(`SELECT count(*) FROM notifications WHERE user_id = ${u.id}`)).toBe(0)
+    expect(await t.val('SELECT count(*) FROM login_attempts')).toBe(0)
+    expect((await t.db.prepare(`SELECT user_id, target_id, detail FROM audit_logs WHERE action = '회원탈퇴'`).first())).toEqual({ user_id: u.id, target_id: String(u.id), detail: '본인 신청' })
+    // 다른 회원의 것은 그대로
+    expect([(await order(mine)).depositor_name, await t.val('SELECT token FROM device_tokens'), await t.val(`SELECT count(*) FROM notifications WHERE user_id = 3 AND title = '남는 알림'`), (await t.call(a, 'GET', '/api/me')).body.user.name]).toEqual(['홍길동', 'keep-token', 1, '고객A'])
+
+    // 이전 로그인과 비밀번호는 쓸 수 없고, 같은 이메일로 가입하면 새 회원
+    for (const tk of [u.tk, second]) expect((await t.call(tk, 'GET', '/api/me')).body.user).toBeNull()
+    for (const email of [u.email, `left#${u.id}`]) for (const password of [PW, '']) expect((await t.call(null, 'POST', '/api/login', { email, password })).status).toBe(401)
+    const again = await t.call(null, 'POST', '/api/signup', { email: u.email, password: PW, name: u.name, phone: u.phone, ...AGREE })
+    expect(again.status).toBe(201)
+    expect((await t.call(again.body.token, 'GET', '/api/my/orders')).body.list).toEqual([])
+    expect((await leave(again.body.token)).status).toBe(200) // 다시 탈퇴해도 앞의 보관 정보와 섞이지 않는다
+    expect((await kept(u.id)).email).toBe(u.email)
+    await t.db.batch(['bank_deposits', 'bank_devices', 'device_tokens'].map((x) => t.db.prepare(`DELETE FROM ${x}`)))
+  })
+
+  test('주문이 없으면 보관하지 않고 바로 지움. 웹은 로그인 쿠키도 지움', async () => {
+    const u = await join(), { app } = await import('../server/index.ts')
+    const send = (path: string, body: object, cookie = '') => app.request(`https://x${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-client': 'web', cookie } }, t.env)
+    const cookie = (await send('/api/login', { email: u.email, password: PW })).headers.get('set-cookie')!.split(';')[0]
+    const r = await send('/api/me/withdraw', { password: PW }, cookie)
+    expect([r.status, r.headers.get('set-cookie')]).toEqual([200, expect.stringMatching(/^cosr_session=;.*Max-Age=0/)])
+    expect(await kept(u.id)).toBeNull()
+    expect(await found(u.email, u.name, u.phone)).toEqual([])
+  })
+
+  test('관리자 탈퇴 처리: 권한, 되돌리기 불가, 기존 탈퇴 회원은 그대로', async () => {
+    const u = await join(), id = (await book(u.tk)).body.order_id
+    await t.call(u.tk, 'POST', `/api/my/orders/${id}/cancel`, { expect_refund: false })
+    expect((await adminLeave(a, u.id)).status).toBe(403)
+    expect((await adminLeave(staff, 2)).status).toBe(404) // 직원은 고객만
+    expect((await adminLeave(admin, 1)).status).toBe(400) // 본인은 불가. 그래서 최종관리자가 항상 남는다
+    expect((await adminLeave(staff, u.id, { name: '같이 수정' })).status).toBe(400)
+    expect((await row(u.id)).name).toBe(u.name)
+    await t.call(staff, 'PUT', `/api/admin/users/${u.id}/status`, { status: 'BLOCKED' }) // 정지된 회원은 로그인할 수 없어 직원이 처리
+    expect((await adminLeave(staff, u.id)).status).toBe(200)
+    expect([(await kept(u.id)).name, await t.val(`SELECT detail FROM audit_logs WHERE action = '회원탈퇴'`)]).toEqual([u.name, '관리자 처리'])
+    for (const [tk, body, want] of [[staff, { status: 'ACTIVE' }, 403], [admin, { status: 'ACTIVE' }, 409], [admin, { name: '되살리기' }, 409], [admin, { password: 'abcd1234' }, 409], [admin, { status: 'LEFT' }, 409]] as const) expect([body, (await t.call(tk, 'PUT', `/api/admin/users/${u.id}`, body)).status]).toEqual([body, want])
+    expect((await t.call(admin, 'PUT', `/api/admin/users/${u.id}/status`, { status: 'ACTIVE' })).status).toBe(409)
+    expect((await t.call(admin, 'POST', `/api/admin/users/${u.id}/reset-password`)).status).toBe(409)
+    expect(await row(u.id)).toMatchObject({ status: 'LEFT', password_hash: '' })
+    // 고객 목록의 검색에는 나오지 않는다
+    for (const q of [u.email, u.name, u.phone]) expect((await t.call(admin, 'GET', `/api/admin/users?q=${encodeURIComponent(q)}`)).body.list).toEqual([])
+    // 이 기능 전에 상태만 탈퇴로 바꾼 회원은 정보가 그대로 있고 최종관리자가 되돌릴 수 있다
+    const old = await join()
+    await t.db.prepare(`UPDATE users SET status = 'LEFT' WHERE user_id = ?`).bind(old.id).run()
+    await cron()
+    expect(await row(old.id)).toMatchObject({ email: old.email, name: old.name, status: 'LEFT' })
+    expect((await t.call(admin, 'PUT', `/api/admin/users/${old.id}`, { status: 'ACTIVE' })).status).toBe(200)
+  })
+
+  test('직원 탈퇴: 작업 이력이 있으면 보관. 등록 이력에는 아이디를 남기지 않음', async () => {
+    const add = async (email: string) => {
+      const r = await t.call(admin, 'POST', '/api/admin/staff', { name: '퇴사직원', email, phone: '01088880000' })
+      return { id: (await t.val(`SELECT user_id FROM users WHERE email = '${email}'`)) as number, pw: r.body.temp_password as string }
+    }
+    const s = await add('quitter1'), s2 = await add('quitter2')
+    expect((await t.db.prepare(`SELECT target_id FROM audit_logs WHERE action = '직원등록' ORDER BY log_id`).all<any>()).results.map((x) => x.target_id)).toEqual([String(s.id), String(s2.id)])
+    const tk = (await t.call(null, 'POST', '/api/login', { email: 'quitter1', password: s.pw })).body.token
+    expect((await t.call(tk, 'PUT', '/api/admin/users/3/status', { status: 'ACTIVE' })).status).toBe(200)
+    expect((await adminLeave(tk, s2.id)).status).toBe(404)
+    expect([(await adminLeave(admin, s.id)).status, (await adminLeave(admin, s2.id)).status]).toEqual([200, 200])
+    expect([(await kept(s.id))?.email, await kept(s2.id)]).toEqual(['quitter1', null])
+    expect(await found('quitter1', 'quitter2', '퇴사직원', '01088880000')).toEqual([])
+    expect((await t.call(tk, 'GET', '/api/admin/users')).status).toBe(401)
+  })
+
+  test('보관 정보는 최종관리자만, 볼 때마다 이력. 5년이 지나면 삭제', async () => {
+    const u = await join(), id = (await book(u.tk, { depositor_name: '입금자김' })).body.order_id
+    await t.call(u.tk, 'POST', `/api/my/orders/${id}/cancel`, { expect_refund: false })
+    setNow(LEFT_AT); await leave(u.tk)
+    const list = (q = '', tk = admin) => t.call(tk, 'GET', `/api/admin/withdrawn?q=${encodeURIComponent(q)}`), view = (tk = admin) => t.call(tk, 'GET', `/api/admin/withdrawn/${u.id}`)
+    const logs = async () => (await t.db.prepare(`SELECT user_id, action, target_id, detail FROM audit_logs WHERE target_table = 'withdrawn_users' ORDER BY log_id`).all<any>()).results
+    for (const tk of [a, staff]) expect([(await list('', tk)).status, (await view(tk)).status]).toEqual([403, 403])
+    const l = (await list()).body
+    expect(l.list).toEqual([{ user_id: u.id, left_at: LEFT_AT, delete_at: '2032-01-05 09:00:00', role: 'CUSTOMER', orders: 1 }]) // 목록에는 개인정보가 없다
+    expect(await logs()).toEqual([])
+    for (const q of [u.name, u.email, `010-${u.phone.slice(3, 7)}-${u.phone.slice(7)}`, '입금자김', String(id), String(u.id)]) expect([q, (await list(q)).body.total]).toEqual([q, 1])
+    expect((await list('없는사람')).body.total).toBe(0)
+    expect((await logs()).map((x) => [x.action, x.target_id, x.detail])).toEqual(Array(7).fill(['탈퇴회원검색', '-', null]))
+    expect((await view()).body).toEqual({ user_id: u.id, email: u.email, name: u.name, phone: u.phone, depositors: [{ order_id: String(id), name: '입금자김' }], left_at: LEFT_AT, delete_at: '2032-01-05 09:00:00' })
+    expect((await logs()).at(-1)).toEqual({ user_id: 1, action: '탈퇴회원조회', target_id: String(u.id), detail: null })
+    expect((await t.call(admin, 'GET', '/api/admin/withdrawn/3')).status).toBe(404)
+    setNow('2032-01-05 08:59:59'); await cron(); expect(await kept(u.id)).not.toBeNull()
+    setNow('2032-01-05 09:00:00'); await cron(); expect(await kept(u.id)).toBeNull()
+    expect([(await view()).status, (await order(id)).depositor_name, (await row(u.id)).status]).toEqual([404, '탈퇴회원', 'LEFT'])
+  })
+
+  test('탈퇴하는 사이 신청이 들어오거나, 신청하는 사이 탈퇴하면 한쪽만 처리', async () => {
+    const real = t.env.DB
+    /** 마지막 저장(batch) 직전에 다른 요청이 먼저 끝난 상황 */
+    const race = async (first: () => Promise<unknown>, go: () => Promise<{ status: number }>) => {
+      let done = false
+      t.env.DB = new Proxy(real, { get: (o: any, k) => k === 'batch' ? async (s: any) => { if (!done) { done = true; t.env.DB = real; await first() } return o.batch(s) } : o[k].bind(o) })
+      try { return (await go()).status } finally { t.env.DB = real }
+    }
+    const u = await join()
+    expect(await race(() => book(u.tk), () => leave(u.tk))).toBe(409)
+    expect([(await row(u.id)).name, await kept(u.id), await t.val(`SELECT count(*) FROM user_sessions WHERE user_id = ${u.id}`)]).toEqual([u.name, null, 1])
+    const w = await join(), count = () => t.val(`SELECT count(*) FROM orders WHERE user_id = ${w.id}`)
+    expect(await race(() => leave(w.tk), () => book(w.tk, { start_hour: 14 }))).toBe(409)
+    expect([await count(), await t.val('SELECT count(*) FROM slot_locks')]).toEqual([0, 2]) // 앞의 u가 잡은 2칸뿐
+    const x = await join()
+    expect(await race(() => leave(x.tk), () => t.call(staff, 'POST', '/api/my/passes', { user_id: x.id, space_id: 3, product_id: 1, start_date: '2027-01-10', depositor_name: 'x' }))).toBe(409)
+    expect(await t.val('SELECT count(*) FROM pass_locks')).toBe(0)
+    // 비밀번호를 확인한 뒤 관리자가 비밀번호를 바꿨으면 탈퇴하지 않는다
+    const y = await join()
+    expect(await race(() => t.call(staff, 'POST', `/api/admin/users/${y.id}/reset-password`), () => leave(y.tk))).toBe(409)
+    expect((await row(y.id)).status).toBe('ACTIVE')
   })
 })
 

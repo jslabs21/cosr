@@ -82,19 +82,20 @@ async function beforeOrder(env: Env, wait: (p: Promise<unknown>) => void) {
 /**
  * 신청 저장의 첫 문장. 고객의 미확정 신청이 한도면 0건이 들어가고, 뒤 문장도 changes() 조건으로 0건이 된다.
  * "입금했어요" 뒤 취소해 입금 여부를 아직 모르는 환불대기도 센다 (신청·취소 반복으로 직원 알림을 계속 보내는 것 방지).
- * 건수 확인을 저장과 같은 트랜잭션에서 해야 동시 요청으로 한도를 넘지 못한다.
+ * 건수 확인을 저장과 같은 트랜잭션에서 해야 동시 요청으로 한도를 넘지 못한다. 신청하는 사이 탈퇴한 회원의 주문이 생기지 않게 상태도 함께 본다.
  */
 function insertOrder(db: D1Database, userId: number, type: string, p: ReturnType<typeof priceOf>, promoId: number | null, depositor: string, due: string, at: string, isStaff: boolean) {
   return db.prepare(`INSERT INTO orders (user_id, order_type, list_amount, discount_amount, promo_id, amount, depositor_name, due_at, created_at)
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-     WHERE ?10 OR (SELECT count(*) FROM orders WHERE user_id = ?1 
-       AND (status IN ('PENDING','CLAIMED') OR (status = 'REFUND_WAIT' AND confirmed_at IS NULL))) < ?11`)
+     WHERE EXISTS (SELECT 1 FROM users WHERE user_id = ?1 AND status = 'ACTIVE')
+       AND (?10 OR (SELECT count(*) FROM orders WHERE user_id = ?1
+       AND (status IN ('PENDING','CLAIMED') OR (status = 'REFUND_WAIT' AND confirmed_at IS NULL))) < ?11)`)
     .bind(userId, type, p.list, p.discount, promoId, p.amount, depositor, due, at, isStaff ? 1 : 0, MAX_UNPAID)
 }
 
-/** 저장된 주문 번호. 한도에 걸려 저장되지 않았으면 오류 */
-function savedOrderId(res: D1Result[]): number {
-  if (!res[0].meta.changes) throw new ApiError(409, `입금 확인 전인 신청은 ${MAX_UNPAID}건까지 가능합니다.`)
+/** 저장된 주문 번호. 한도에 걸려 저장되지 않았으면 오류 (직원의 대리 예약에는 한도가 없다) */
+function savedOrderId(res: D1Result[], isStaff: boolean): number {
+  if (!res[0].meta.changes) throw new ApiError(409, isStaff ? '이용 중인 고객이 아닙니다.' : `입금 확인 전인 신청은 ${MAX_UNPAID}건까지 가능합니다.`)
   return res[0].meta.last_row_id
 }
 
@@ -146,7 +147,7 @@ export async function createBooking(c: Ctx, userId: number, isStaff: boolean, b:
       db.prepare(`INSERT INTO slot_locks (space_id, slot_start, booking_id)
         SELECT ?, value, last_insert_rowid() FROM json_each(?) WHERE changes() > 0`).bind(space.space_id, JSON.stringify(slots)),
     ])
-    return savedOrderId(res)
+    return savedOrderId(res, isStaff)
   } catch (e) {
     if (isUnique(e)) throw new ApiError(409, '방금 다른 예약이 들어왔습니다. 다른 시간을 선택해 주세요.')
     throw e
@@ -195,7 +196,7 @@ export async function createPass(c: Ctx, userId: number, isStaff: boolean, b: Pa
       db.prepare(`INSERT INTO pass_locks (space_id, use_date, pass_id)
         SELECT ?, value, last_insert_rowid() FROM json_each(?) WHERE changes() > 0`).bind(space.space_id, JSON.stringify(dateRange(b.startDate, end))),
     ])
-    return savedOrderId(res)
+    return savedOrderId(res, isStaff)
   } catch (e) {
     if (isUnique(e)) throw new ApiError(409, oneDay ? '선택한 날에 이미 이용 중인 좌석입니다.' : '선택한 기간에 이미 이용 중인 좌석입니다.')
     throw e
@@ -361,7 +362,7 @@ function claimWaitNoti(db: D1Database, at: string) {
     RETURNING noti_id, user_id, title, body`).bind(at, `${addDays(day, -1)} 09:00:00`, `${day} 00:00:00`)
 }
 
-/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 밀린 입금 확인 알림, 지난 세션·환불계좌·입금 알림 원문·문의 정리, 공기계 상태 확인 */
+/** 5분마다 실행: 자동취소, 시작 전 알림, 만료 예정 알림, 밀린 입금 확인 알림, 지난 세션·환불계좌·입금 알림 원문·문의·탈퇴 회원 보관 정보 정리, 공기계 상태 확인 */
 export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
   await expireOrders(env, wait)
   const db = env.DB
@@ -382,6 +383,7 @@ export async function scheduled(env: Env, wait: (p: Promise<unknown>) => void) {
       .bind(addMinutes(at, -REFUND_ACCOUNT_KEEP_DAYS * 24 * 60)),
     db.prepare('UPDATE bank_deposits SET raw_text = NULL WHERE created_at <= ? AND raw_text IS NOT NULL').bind(addMinutes(at, -DEPOSIT_RAW_KEEP_DAYS * 24 * 60)),
     db.prepare('DELETE FROM inquiries WHERE created_at <= ?').bind(addMinutes(at, -INQUIRY_KEEP_DAYS * 24 * 60)),
+    db.prepare('DELETE FROM withdrawn_users WHERE delete_at <= ?').bind(at),
     ...deviceAlerts(db, at, s),
   ]
   // 새벽에 울리지 않도록 9시 이후에만 보내는 알림

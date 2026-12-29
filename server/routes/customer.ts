@@ -91,7 +91,7 @@ customer.post('/orders/:id/claim', async (c) => {
   const held = (await holdCancel(db, at)) || (await waitingForStaff(db, at)).includes(o.order_id)
   await runChecked(c, [
     db.prepare(`UPDATE orders SET status = 'CLAIMED', claimed_at = ?1 WHERE order_id = ?2 AND status = 'PENDING' AND (due_at > ?1 OR ?3)`).bind(at, o.order_id, held ? 1 : 0),
-    notiStaff(db, 'DEPOSIT_CLAIMED', '입금 확인 요청', `${c.get('user').name} 님이 ${o.amount.toLocaleString('ko-KR')}원 입금을 알렸습니다. (${describe(o)})`),
+    notiStaff(db, 'DEPOSIT_CLAIMED', '입금 확인 요청', `${describe(o)} 신청의 ${o.amount.toLocaleString('ko-KR')}원을 입금했다고 고객이 알렸습니다. 통장을 확인해 주세요.`),
   ], '입금기한이 지났거나 이미 처리된 신청입니다.')
   return c.json({ ok: true })
 })
@@ -133,7 +133,7 @@ customer.put('/orders/:id/refund-account', async (c) => {
     audit(db, o.user_id, '환불계좌입력', 'refunds', r.refund_id, `고객이 ${r.account_enc ? '변경' : '입력'}: ${await maskSaved(r, c.env.ACCOUNT_KEY)} → ${after}`),
     ...(r.account_enc ? [
       notiUser(db, o.user_id, 'REFUND_ACCOUNT', '환불계좌가 변경되었습니다', `${describe(o)} 건의 환불계좌가 ${after}(으)로 바뀌었습니다. 직접 바꾸신 것이 아니라면 바로 문의해 주세요.`),
-      notiStaff(db, 'REFUND_ACCOUNT', '고객이 환불계좌를 바꿨습니다', `${o.user_name} 님, ${describe(o)}: ${after}. 송금 전에 계좌를 다시 확인해 주세요.`),
+      notiStaff(db, 'REFUND_ACCOUNT', '고객이 환불계좌를 바꿨습니다', `${describe(o)} 건의 환불계좌가 ${after}(으)로 바뀌었습니다. 송금 전에 계좌를 다시 확인해 주세요.`),
     ] : []),
   ])
   return c.json({ ok: true })
