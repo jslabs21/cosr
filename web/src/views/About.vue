@@ -3,12 +3,12 @@ import SitePage from '../components/SitePage.vue'
 // 회사 소개 문구는 임시. 상호와 소개글이 정해지면 바꾼다
 const WAYS = [
   { to: '/rooms', name: '회의실', unit: '하루', text: '날짜를 고르면 그날 자정까지 회의실을 씁니다.' },
-  { to: '/spaces/open', name: '오픈룸', unit: '월 단위', text: '라운지에서 내 자리를 정해 두고 매일 같은 자리에 앉습니다.' },
-  { to: '/spaces/private', name: '프라이빗룸', unit: '월 단위', text: '문이 있는 개인 사무실입니다. 두 사람이 함께 쓸 수 있습니다.' },
+  { to: '/spaces/open', name: '오픈룸', unit: '하루·월', text: '라운지에서 내 자리를 정해 이용 기간 동안 같은 자리에 앉습니다.' },
+  { to: '/spaces/private', name: '프라이빗룸', unit: '하루·월', text: '문이 있는 개인 사무실입니다. 두 사람이 함께 쓸 수 있습니다.' },
 ]
 </script>
 <template>
-  <SitePage title="About us" lead="필요한 만큼 빌려 쓰는 사무 공간입니다. 하루 회의실부터 매달 쓰는 내 자리까지 한곳에 있습니다.">
+  <SitePage title="About us" lead="필요한 만큼 빌려 쓰는 사무 공간입니다. 회의실과 내 자리, 개인 사무실이 한곳에 있습니다.">
     <img src="/img/lounge.webp" alt="긴 공용 테이블과 화분, 벽 쪽 개별 책상이 있는 라운지" />
     <section>
       <h2>이렇게 쓸 수 있습니다</h2>

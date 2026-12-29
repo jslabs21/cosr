@@ -18,12 +18,12 @@ const route = useRoute(), router = useRouter()
 const n = Number(route.query.people)
 const date = ref(pickDay(route.query.date)), people = ref<number | ''>(Number.isInteger(n) && n >= 1 && n <= 20 ? n : '')
 const kind = ref<Kind>(KINDS.find(([k]) => k === route.query.type)?.[0] ?? 'room')
-interface Data { date: string; promo: any; rooms?: Room[]; seats?: Seat[]; units?: string[]; dayStart?: number | null }
+interface Data { date: string; promo: any; rooms?: Room[]; seats?: Seat[]; units?: string[]; dayStart?: number | null; limit?: number }
 const d = ref<Data>()
 const { loading, error, load } = useLoad(async (): Promise<Data> => {
   if (kind.value === 'room') { const r = await api.get('/rooms', { date: date.value }); return { date: r.date, promo: r.promo, rooms: r.list } }
-  const r = await api.get('/seats', { start: date.value, unit: 'DAY' })
-  return { date: r.start, promo: r.promo, seats: r.list, units: r.units, dayStart: r.day_start }
+  const [r, h] = await Promise.all([api.get('/seats', { start: date.value, unit: 'DAY' }), api.get('/home')])
+  return { date: r.start, promo: r.promo, seats: r.list, units: r.units, dayStart: r.day_start, limit: h.refund_limit_hours }
 }, (r) => { d.value = r })
 watch(date, load)
 watch(kind, () => { d.value = undefined; void load() })
@@ -32,6 +32,7 @@ watch([date, people, kind], () => router.replace({ query: { date: date.value, ..
 const rooms = computed(() => (d.value?.rooms ?? []).filter((r) => r.day && (people.value === '' || r.capacity >= people.value)))
 const seats = computed(() => (d.value?.seats ?? []).filter((s) => (kind.value === 'private') === s.capacity > 1))
 const from = computed(() => `${String(d.value?.dayStart ?? 0).padStart(2, '0')}:00`)
+const noRefund = computed(() => !!d.value?.limit && new Date(`${d.value.date}T${from.value}:00+09:00`).getTime() - Date.now() < d.value.limit * 3600_000)
 </script>
 <template>
   <SitePage title="일별 예약" lead="날짜를 고르면 그날 자정까지 쓸 수 있습니다.">
@@ -47,7 +48,12 @@ const from = computed(() => `${String(d.value?.dayStart ?? 0).padStart(2, '0')}:
     <p v-else-if="d.rooms" class="card sub none">NO DATA</p>
     <div v-else-if="!seats.length" class="card stack none"><p>하루 요금을 준비하고 있습니다. 지금은 월별로 예약할 수 있습니다.</p><RouterLink class="btn" to="/seats">월별 예약 보기</RouterLink></div>
     <p v-else-if="d.dayStart === null" class="warn">이 날짜는 예약이 마감되었습니다. 다른 날짜를 선택해 주세요.</p>
-    <SeatPick v-else :list="seats" :start="d.date" unit="1일" :when="`${ymd(d.date)} ${from}~24:00`" :loading="loading" @reload="load" />
+    <SeatPick v-else :list="seats" :start="d.date" unit="1일" :when="`${ymd(d.date)} ${from}~24:00`" :loading="loading" @reload="load">
+      <template #note>
+        <p v-if="noRefund" class="warn">이용 시작까지 {{ d.limit }}시간이 남지 않아, 입금이 확인된 뒤에는 취소해도 환불되지 않습니다.</p>
+        <p v-else class="sub small">이용 시작 {{ d.limit }}시간 전까지 취소하면 전액 환불하고, 그 뒤에는 환불하지 않습니다.</p>
+      </template>
+    </SeatPick>
   </SitePage>
 </template>
 <style scoped>

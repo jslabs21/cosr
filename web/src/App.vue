@@ -109,9 +109,11 @@ main { position: relative; min-height: calc(100dvh - var(--top)); } main.docked 
   .top, aside, .shade, .toast { display: none; }
   .admin main { margin-left: 0; }
 }
-@media (max-width: 760px) {
+/* 로그인하면 메뉴와 계정이 한 줄에 다 들어가지 않는 폭부터 메뉴 버튼으로 바꾼다 */
+@media (max-width: 960px) {
   .top { gap: 0 12px; min-height: 52px; padding-inline: 16px; }
-  .cm, .own { display: none !important; } .mine { display: block; margin-top: 8px; border-top: 1px solid var(--line); }
+  .cm, .own { display: none !important; }
+  .top .brand { display: block; flex: 0 1 auto; min-width: 0; min-height: 0; overflow: hidden; text-overflow: ellipsis; } .mine { display: block; margin-top: 8px; border-top: 1px solid var(--line); }
   .acct { gap: 12px; }
   .top .burger { display: inline-flex; gap: 8px; margin-left: -8px; padding: 0 8px; color: #fff; }
   aside { display: none; }
