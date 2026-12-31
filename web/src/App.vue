@@ -14,10 +14,11 @@ import { attempt, ui } from './lib/ui'
 const auth = useAuth(), route = useRoute(), router = useRouter()
 const open = ref(false), drop = ref('') // 휴대폰 메뉴가 열렸는지, 펼친 메인 메뉴 이름
 const staff = computed(() => auth.isStaff && auth.user?.must_change_pw === 'N')
-/** 직원도 고객 사이트 화면에서는 고객이 보는 모양 그대로 본다 */
-const adminMode = computed(() => staff.value && !route.meta.site)
-/** 예약 상담 상자는 고객 사이트에만. 신청서를 쓰는 회의실 예약 화면에서는 띄우지 않는다 */
-const consult = computed(() => !!route.meta.site && !route.path.startsWith('/rooms/') && !['/terms', '/privacy'].includes(route.path)), docked = ref(false)
+const role = computed(() => (auth.isAdmin ? '최종관리자' : '직원'))
+/** 직원도 고객 사이트 화면에서는 고객이 보는 모양으로 보고, 맨 위에 미리보기 표시줄을 둔다 */
+const adminMode = computed(() => staff.value && !route.meta.site), preview = computed(() => staff.value && !!route.meta.site)
+/** 예약 상담 상자는 고객 사이트에만. 신청서를 쓰는 회의실 예약 화면과 직원의 미리보기에서는 띄우지 않는다 */
+const consult = computed(() => !!route.meta.site && !preview.value && !route.path.startsWith('/rooms/') && !['/terms', '/privacy'].includes(route.path)), docked = ref(false)
 watch(() => route.fullPath, () => { open.value = false; drop.value = ''; if (auth.user?.must_change_pw === 'N') void auth.refreshUnread() })
 
 const siteMenu = computed(() => (auth.user && !auth.isStaff ? [...SITE_MENU, MY_MENU] : SITE_MENU))
@@ -33,9 +34,11 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
 
 <template>
   <div :class="{ admin: adminMode }" :style="{ '--top': `${topH}px` }">
-    <header ref="topEl" class="top">
+    <div ref="topEl" class="head">
+    <div v-if="preview" class="peek"><p><b>{{ role }}</b>{{ auth.isAdmin ? '로' : '으로' }} 고객 화면을 미리 보는 중</p><RouterLink to="/admin" class="btn sm">관리 화면으로</RouterLink></div>
+    <header class="top">
       <button class="burger" :aria-expanded="open" @click="open = !open"><Icon :name="open ? 'close' : 'menu'" />메뉴</button>
-      <RouterLink class="brand" :to="adminMode ? '/admin' : '/'">{{ SITE_NAME }}</RouterLink>
+      <RouterLink class="brand" :to="adminMode ? '/admin' : '/'"><template v-if="adminMode"><span class="own">{{ SITE_NAME }}</span>관리 화면</template><template v-else>{{ SITE_NAME }}</template></RouterLink>
       <nav v-if="!adminMode" class="cm" aria-label="주 메뉴">
         <div v-for="g in siteMenu" :key="g.group" @mouseenter="drop = g.group" @mouseleave="drop = ''" @focusin="drop = g.group" @focusout="drop = ''" @keydown.esc="drop = ''">
           <RouterLink :to="g.items[0][0]" :class="{ here: inGroup(g, route.path) }">{{ g.group }}</RouterLink>
@@ -43,16 +46,17 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
         </div>
       </nav>
       <div class="acct">
-        <RouterLink v-if="adminMode" to="/" class="own">고객 사이트</RouterLink>
-        <RouterLink v-else-if="staff" to="/admin">관리 화면</RouterLink>
+        <RouterLink v-if="adminMode" to="/?preview=1" class="own">고객 사이트</RouterLink>
         <template v-if="auth.user">
           <RouterLink to="/notifications">알림<b v-if="auth.unread" class="n">{{ auth.unread > 99 ? '99+' : auth.unread }}</b></RouterLink>
           <RouterLink to="/me" class="own">{{ auth.user.name }}</RouterLink>
+          <span v-if="adminMode" class="role">{{ role }}</span>
           <button class="own" @click="logout">로그아웃</button>
         </template>
         <RouterLink v-else to="/login">로그인</RouterLink>
       </div>
     </header>
+    </div>
 
     <aside :class="{ open, cust: !adminMode }">
       <nav :aria-label="adminMode ? '관리 메뉴' : '전체 메뉴'">
@@ -61,7 +65,7 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
           <RouterLink v-for="[to, name] in g.items" :key="to" :to="to">{{ name }}</RouterLink>
         </template>
         <!-- 휴대폰에서는 상단을 한 줄로 두려고 이름과 로그아웃을 메뉴 안에 둔다 -->
-        <div v-if="auth.user" class="mine"><p>{{ auth.user.name }}</p><RouterLink v-if="adminMode" to="/">고객 사이트</RouterLink><RouterLink to="/me">내 정보</RouterLink><button @click="logout">로그아웃</button></div>
+        <div v-if="auth.user" class="mine"><p>{{ auth.user.name }}</p><RouterLink v-if="adminMode" to="/?preview=1">고객 사이트</RouterLink><RouterLink to="/me">내 정보</RouterLink><button @click="logout">로그아웃</button></div>
       </nav>
     </aside>
     <div v-if="open" class="shade" @click="open = false" />
@@ -81,16 +85,22 @@ async function logout() { if (await attempt(() => auth.logout())) await router.p
 </template>
 
 <style scoped>
-.top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 24px; min-height: 60px; padding: env(safe-area-inset-top) 20px 0; background: var(--ink); color: #fff; }
+.head { position: sticky; top: 0; z-index: 20; padding-top: env(safe-area-inset-top); background: var(--ink); }
+.peek { display: flex; align-items: center; justify-content: center; gap: 4px 16px; padding: 6px 20px; background: var(--amber-bg); }
+.top { display: flex; align-items: center; gap: 24px; min-height: 60px; padding: 0 20px; color: #fff; }
 .top a, .top button { display: inline-flex; align-items: center; min-height: 44px; color: #d5dad6; text-decoration: none; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
 .top a:hover, .top button:hover, .top a.router-link-active, .top a.here { color: #fff; }
-.top .brand { color: #fff; font-weight: 700; font-size: 18px; letter-spacing: -.02em; }
+.top .brand { gap: 8px; color: #fff; font-weight: 700; font-size: 18px; letter-spacing: -.02em; }
 .cm { display: flex; align-self: stretch; }
 .cm > div { position: relative; display: flex; }
 .cm > div > a { min-height: 60px; padding: 0 16px; font-weight: 600; } .cm > div > a.here { box-shadow: inset 0 -3px var(--lime); }
 .cm ul { position: absolute; top: 100%; left: 0; min-width: 160px; margin: 0; padding: 8px; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 0 0 var(--r) var(--r); }
 .top .cm ul a { display: flex; padding: 0 12px; border-radius: var(--r-s); color: var(--ink); } .top .cm ul a:hover { background: var(--bg); } .top .cm ul a.router-link-exact-active { color: var(--main); font-weight: 700; }
 .acct { margin-left: auto; display: flex; gap: 16px; font-size: 14px; }
+.role { align-self: center; padding: 2px 8px; border-radius: var(--r-s); background: var(--ink); color: #fff; font-size: 13px; font-weight: 600; white-space: nowrap; }
+/* 관리 화면의 상단은 고객 화면(검정)과 달리 흰색으로 두어 한눈에 구별한다 */
+.admin .head { background: #fff; border-bottom: 1px solid var(--line); }
+.admin .top :is(a, button) { color: var(--sub); } .admin .top :is(a:hover, button:hover, a.router-link-active, .brand, .burger) { color: var(--ink); }
 .n { margin-left: 4px; padding: 0 6px; border-radius: 10px; background: var(--lime); color: var(--ink); font-size: 12px; }
 .top .burger { display: none; }
 aside { position: fixed; z-index: 15; top: var(--top); bottom: 0; left: 0; width: 200px; padding: 4px 8px calc(8px + env(safe-area-inset-bottom)); overflow-y: auto; background: #fff; border-right: 1px solid var(--line); }
@@ -106,7 +116,7 @@ main { position: relative; min-height: calc(100dvh - var(--top)); } main.docked 
 .toast { inset: auto; margin: 0; border: 0; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); max-width: min(480px, calc(100vw - 32px)); padding: 12px 16px; border-radius: var(--r); background: var(--ink); color: #fff; transform: translateX(-50%); pointer-events: none; }
 .toast.bad { background: var(--red); }
 @media print {
-  .top, aside, .shade, .toast { display: none; }
+  .head, aside, .shade, .toast { display: none; }
   .admin main { margin-left: 0; }
 }
 /* 로그인하면 메뉴와 계정이 한 줄에 다 들어가지 않는 폭부터 메뉴 버튼으로 바꾼다 */

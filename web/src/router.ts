@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, START_LOCATION, type RouteRecordRaw } from 'vue-router'
 import { useAuth } from './lib/auth'
 import { SITE_NAME } from './lib/company'
 import { mapsAsked } from './lib/navermap'
@@ -9,7 +9,7 @@ declare module 'vue-router' { interface RouteMeta { need?: Need; title?: string;
 
 const r = (path: string, title: string, component: RouteRecordRaw['component'], need?: Need) => ({ path, component, meta: { title, need } }) as RouteRecordRaw
 
-/** 고객 사이트 화면. 직원이 로그인해 있어도 관리 메뉴 대신 고객 메뉴로 보여준다 */
+/** 고객 사이트 화면. 직원이 로그인해 있으면 고객 메뉴에 미리보기 표시줄을 더해 보여준다(App.vue) */
 const site = (path: string, title: string, component: RouteRecordRaw['component']) => ({ path, component, meta: { title, site: true } }) as RouteRecordRaw
 
 export const router = createRouter({
@@ -65,8 +65,11 @@ export const router = createRouter({
 /** 로그인 뒤 돌아갈 주소. 다른 사이트로 보내는 주소(//evil.com)는 무시 */
 export const safeNext = (v: unknown) => (typeof v === 'string' && /^\/(?![/\\])/.test(v) ? v : null)
 
+/** 직원이 고객 화면을 미리 보는 중인지. 탭마다 기억하므로 새 탭이나 다음 접속에서는 관리 화면이 먼저 열린다 */
+const PREVIEW = 'cosr-preview'
+
 // 화면 접근 제한은 편의용이고, 실제 권한은 서버가 다시 검사한다
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
   const auth = useAuth()
   // 실패하면 loaded가 false로 남아 다음 이동 때 다시 조회한다
   if (!auth.loaded) await attempt(() => auth.load())
@@ -76,6 +79,14 @@ router.beforeEach(async (to) => {
   if (to.meta.need === 'staff' && !auth.isStaff) return '/'
   if (to.meta.need === 'admin' && !auth.isAdmin) return auth.isStaff ? '/admin' : '/'
   if (u && (to.path === '/login' || to.path === '/signup')) return safeNext(to.query.next) ?? (auth.isStaff ? '/admin' : '/')
+  if (!auth.isStaff) return
+  // 관리 화면의 [고객 사이트]는 /?preview=1로 온다. 새 탭으로 열어도 미리보기로 알아보고, 주소에서는 뺀다
+  const asked = to.path === '/' && 'preview' in to.query
+  // 직원이 사이트 첫 화면을 새로 열면 관리 화면으로 보낸다. 이 줄을 지우면 고객 화면이 표시줄과 함께 열린다
+  if (to.path === '/' && from === START_LOCATION && !asked && !sessionStorage.getItem(PREVIEW)) return '/admin'
+  if (to.meta.site) sessionStorage.setItem(PREVIEW, '1')
+  else if (to.path.startsWith('/admin')) sessionStorage.removeItem(PREVIEW)
+  if (asked) return '/'
 })
 // 네이버 지도 스크립트가 비밀번호를 입력하는 화면이나 관리 화면에 남지 않도록, 불러온 뒤 다른 화면으로 가면 페이지를 새로 연다
 router.afterEach((to, from, failure) => { if (!failure && to.path !== from.path && mapsAsked()) location.reload() })
